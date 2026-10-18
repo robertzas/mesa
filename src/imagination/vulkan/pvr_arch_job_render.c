@@ -33,6 +33,7 @@
 #include "pvr_cmd_buffer.h"
 #include "pvr_csb.h"
 #include "pvr_debug.h"
+#include <stdlib.h>
 #include "pvr_device.h"
 #include "pvr_csb_enum_helpers.h"
 #include "pvr_debug.h"
@@ -105,6 +106,13 @@ static inline void pvr_get_samples_in_xy(uint32_t samples,
    default:
       UNREACHABLE("Unsupported number of samples");
    }
+}
+
+/* JT215M bring-up switches (parameter format v1 experiments), read per call. */
+static inline uint32_t pvr_jt_env(const char *name, uint32_t def)
+{
+   const char *v = getenv(name);
+   return v ? (uint32_t)strtoul(v, NULL, 0) : def;
 }
 
 void pvr_arch_rt_mtile_info_init(const struct pvr_device_info *dev_info,
@@ -315,7 +323,8 @@ static VkResult pvr_rt_tpc_data_init(struct pvr_device *device,
                                    layers,
                                    &rt_dataset->tpc_stride,
                                    &rt_dataset->tpc_size);
-   tpc_size = ALIGN_POT(rt_dataset->tpc_size, ROGUE_TE_TPC_CACHE_LINE_SIZE);
+   tpc_size = ALIGN_POT(rt_dataset->tpc_size, ROGUE_TE_TPC_CACHE_LINE_SIZE) *
+              pvr_jt_env("PVR_JT_ALLOC_MUL", 1);
 
    return pvr_bo_alloc(device,
                        device->heaps.general_heap,
@@ -492,7 +501,8 @@ pvr_rt_rgn_headers_data_init(struct pvr_device *device,
 
    result = pvr_bo_alloc(device,
                          device->heaps.rgn_hdr_heap,
-                         rgn_headers_size * num_rt_datas,
+                         rgn_headers_size * num_rt_datas *
+                            pvr_jt_env("PVR_JT_ALLOC_MUL", 1),
                          ROGUE_CR_TE_PSGREGION_ADDR_BASE_ALIGNMENT,
                          PVR_BO_ALLOC_FLAG_GPU_UNCACHED,
                          &rt_dataset->rgn_headers_bo);
@@ -503,7 +513,8 @@ pvr_rt_rgn_headers_data_init(struct pvr_device *device,
 
    for (uint32_t i = 0; i < num_rt_datas; i++) {
       rt_dataset->rt_datas[i].rgn_headers_dev_addr = dev_addr;
-      dev_addr = PVR_DEV_ADDR_OFFSET(dev_addr, rgn_headers_size);
+      dev_addr = PVR_DEV_ADDR_OFFSET(
+         dev_addr, rgn_headers_size * pvr_jt_env("PVR_JT_ALLOC_MUL", 1));
    }
 
    return VK_SUCCESS;
@@ -765,8 +776,10 @@ static void pvr_geom_state_stream_init(struct pvr_render_ctx *ctx,
          job->view_state.rt_datasets[job->view_state.view_index];
       value.completeonterminate = job->geometry_terminate;
 
-      value.region_stride = rt_dataset->rgn_headers_stride /
-                            ROGUE_CR_TE_PSG_REGION_STRIDE_UNIT_SIZE;
+      value.region_stride = pvr_jt_env("PVR_JT_PSG_STRIDE0", 0) ?
+                               0 :
+                               rt_dataset->rgn_headers_stride /
+                                  ROGUE_CR_TE_PSG_REGION_STRIDE_UNIT_SIZE;
 
       value.forcenewstate = PVR_HAS_QUIRK(dev_info, 52942);
    }
@@ -1154,7 +1167,8 @@ static void pvr_frag_state_stream_init(struct pvr_render_ctx *ctx,
                                rt_dataset->samples);
    pvr_csb_pack (stream_ptr, CR_ISP_CTL, value) {
       value.sample_pos = true;
-      value.process_empty_tiles = job->process_empty_tiles;
+      value.process_empty_tiles = job->process_empty_tiles ||
+                                  pvr_jt_env("PVR_JT_EMPTY_TILES", 0);
 
       /* For integer depth formats we'll convert the specified floating point
        * depth bias values and specify them as integers. In this mode a depth
