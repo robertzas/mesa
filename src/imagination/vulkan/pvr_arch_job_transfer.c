@@ -1519,6 +1519,8 @@ static inline VkResult pvr_image_state_set_codegen_defaults(
       case PVR_TRANSFER_PBE_PIXEL_SRC_RAW32:
       case PVR_TRANSFER_PBE_PIXEL_SRC_RAW64:
       case PVR_TRANSFER_PBE_PIXEL_SRC_SMRG_S8_D24S8:
+      case PVR_TRANSFER_PBE_PIXEL_SRC_SMRG_S8_D32S8:
+      case PVR_TRANSFER_PBE_PIXEL_SRC_SMRG_D24S8_D32S8:
       case PVR_TRANSFER_PBE_PIXEL_SRC_SMRG_D32S8_D32S8:
       case PVR_TRANSFER_PBE_PIXEL_SRC_DMRG_D32S8_D32S8:
       case PVR_TRANSFER_PBE_PIXEL_SRC_CONV_D32_D24S8:
@@ -1691,7 +1693,9 @@ pvr_sampler_image_state(struct pvr_transfer_ctx *ctx,
       for (uint32_t source = 0; source < transfer_cmd->source_count; source++) {
          struct pvr_tq_layer_properties *layer =
             &state->shader_props.layer_props;
-         uint32_t max_load = pvr_pbe_pixel_num_loads(layer->pbe_format);
+         const uint32_t extra_load = state->shader_props.load_dst ? 1U : 0U;
+         uint32_t max_load =
+            pvr_pbe_pixel_num_loads(layer->pbe_format) + extra_load;
 
          for (uint32_t load = 0U; load < max_load; load++) {
             const struct pvr_transfer_cmd_surface *surface;
@@ -1710,7 +1714,8 @@ pvr_sampler_image_state(struct pvr_transfer_ctx *ctx,
             case PVR_TRANSFER_PBE_PIXEL_SRC_F16F16:
             case PVR_TRANSFER_PBE_PIXEL_SRC_F16_U8:
                if (load > 0U) {
-                  surface = &transfer_cmd->dst;
+                  surface = state->load_clear ? &state->clear_surface
+                                              : &transfer_cmd->dst;
                   filter = transfer_cmd->sources[source].filter;
                } else {
                   surface = &transfer_cmd->sources[source].surface;
@@ -1731,7 +1736,8 @@ pvr_sampler_image_state(struct pvr_transfer_ctx *ctx,
             }
 
             if (load < pvr_int_pbe_pixel_num_sampler_and_image_states(
-                          layer->pbe_format)) {
+                          layer->pbe_format) +
+                          extra_load) {
                const struct pvr_device_info *dev_info =
                   &transfer_cmd->cmd_buffer->device->pdevice->dev_info;
                const bool nn_coords = state->shader_props.layer_props.linear ||
@@ -5545,6 +5551,103 @@ pvr_split_custom_mapping(struct pvr_transfer_custom_mapping *custom_mapping)
    *custom_mapping = split;
 }
 
+static bool pvr_jt_tq_merge(const struct pvr_device_info *dev_info,
+                            const struct pvr_transfer_cmd *transfer_cmd)
+{
+   static int v = -1;
+
+   if (v < 0) {
+      const char *e = getenv("PVR_JT_TQ_MERGE");
+      v = e ? atoi(e) : 1;
+   }
+
+   return v && pvr_jt_tq_split(dev_info) &&
+          !PVR_HAS_ENHANCEMENT(dev_info, 42064) &&
+          (transfer_cmd->flags & PVR_TRANSFER_CMD_FLAGS_DSMERGE) != 0U &&
+          transfer_cmd->dst.sample_count <= 1U;
+}
+
+static bool pvr_jt_tq_merge_load_dst(const struct pvr_device_info *dev_info,
+                                     const struct pvr_transfer_cmd *transfer_cmd)
+{
+   return pvr_jt_tq_merge(dev_info, transfer_cmd) &&
+          (transfer_cmd->flags & PVR_TRANSFER_CMD_FLAGS_FILL) == 0U &&
+          transfer_cmd->source_count == 1U;
+}
+
+static VkResult
+pvr_jt_tq_clear_surface(struct pvr_transfer_ctx *ctx,
+                        const struct pvr_transfer_cmd *transfer_cmd,
+                        struct pvr_transfer_cmd_surface *surface)
+{
+   uint32_t packed_color[4U] = { 0U };
+   struct pvr_suballoc_bo *pvr_bo;
+   VkResult result;
+
+   result = pvr_pack_clear_color(transfer_cmd->dst.vk_format,
+                                 transfer_cmd->clear_color,
+                                 packed_color);
+   if (result != VK_SUCCESS)
+      return result;
+
+   result = pvr_arch_cmd_buffer_alloc_mem(transfer_cmd->cmd_buffer,
+                                          ctx->device->heaps.general_heap,
+                                          sizeof(packed_color),
+                                          &pvr_bo);
+   if (result != VK_SUCCESS)
+      return result;
+
+   memcpy(pvr_bo_suballoc_get_map_addr(pvr_bo),
+          packed_color,
+          sizeof(packed_color));
+
+   memset(surface, 0, sizeof(*surface));
+   surface->dev_addr = pvr_bo->dev_addr;
+   surface->width = 1U;
+   surface->height = 1U;
+   surface->depth = 1U;
+   surface->stride = 1U;
+   surface->vk_format = transfer_cmd->dst.vk_format;
+   surface->mem_layout = PVR_MEMLAYOUT_TWIDDLED;
+   surface->sample_count = 1U;
+
+   return VK_SUCCESS;
+}
+
+static VkResult
+pvr_jt_tq_fill_merge_cmd(struct pvr_transfer_ctx *ctx,
+                         const struct pvr_transfer_cmd *transfer_cmd,
+                         struct pvr_transfer_3d_state *state,
+                         struct pvr_transfer_cmd *fill_cmd)
+{
+   struct pvr_transfer_cmd_source *src = &fill_cmd->sources[0];
+   VkResult result;
+
+   result = pvr_jt_tq_clear_surface(ctx, transfer_cmd, &state->clear_surface);
+   if (result != VK_SUCCESS)
+      return result;
+
+   *fill_cmd = *transfer_cmd;
+   fill_cmd->flags &= ~PVR_TRANSFER_CMD_FLAGS_FILL;
+
+   if (transfer_cmd->source_count > 0U) {
+      state->load_clear = true;
+      return VK_SUCCESS;
+   }
+
+   fill_cmd->source_count = 1U;
+
+   memset(src, 0, sizeof(*src));
+   src->surface = state->clear_surface;
+   src->mapping_count = 1U;
+   src->mappings[0U].src_rect = (VkRect2D){ { 0, 0 }, { 1U, 1U } };
+   src->mappings[0U].dst_rect = transfer_cmd->scissor;
+   src->addr_mode = ROGUE_TEXSTATE_ADDRMODE_CLAMP_TO_EDGE;
+   src->filter = PVR_FILTER_POINT;
+
+   return VK_SUCCESS;
+}
+
 static VkResult pvr_3d_copy_blit(struct pvr_transfer_ctx *ctx,
                                  struct pvr_transfer_cmd *transfer_cmd,
                                  struct pvr_transfer_prep_data *prep_data,
@@ -5557,10 +5660,25 @@ static VkResult pvr_3d_copy_blit(struct pvr_transfer_ctx *ctx,
    struct pvr_transfer_3d_state *state = &prep_data->state;
    struct pvr_transfer_cmd *active_cmd = transfer_cmd;
    struct pvr_transfer_cmd int_cmd;
+   struct pvr_transfer_cmd fill_cmd;
    VkResult result;
+
+   state->load_clear = false;
+
+   if ((transfer_cmd->flags & PVR_TRANSFER_CMD_FLAGS_FILL) != 0U &&
+       pvr_jt_tq_merge(dev_info, transfer_cmd)) {
+      result = pvr_jt_tq_fill_merge_cmd(ctx, transfer_cmd, state, &fill_cmd);
+      if (result != VK_SUCCESS)
+         return result;
+
+      transfer_cmd = &fill_cmd;
+      active_cmd = transfer_cmd;
+   }
 
    state->dont_force_pbe = false;
    state->pass_idx = pass_idx;
+   state->shader_props.load_dst =
+      pvr_jt_tq_merge_load_dst(dev_info, transfer_cmd);
 
    pvr_transfer_set_filter(transfer_cmd, state);
 
@@ -5673,7 +5791,8 @@ static VkResult pvr_3d_copy_blit(struct pvr_transfer_ctx *ctx,
    /* Route DS merge blits to Clip blit. Background object is used to preserve
     * the unmerged channel.
     */
-   if ((transfer_cmd->flags & PVR_TRANSFER_CMD_FLAGS_DSMERGE) != 0U) {
+   if ((transfer_cmd->flags & PVR_TRANSFER_CMD_FLAGS_DSMERGE) != 0U &&
+       !state->shader_props.load_dst) {
       /* PBE byte mask could be used for DS merge with FastScale. Clearing the
        * other channel on a DS merge requires Clip blit.
        */
@@ -5686,6 +5805,18 @@ static VkResult pvr_3d_copy_blit(struct pvr_transfer_ctx *ctx,
                                     pass_idx,
                                     finished_out);
       }
+   }
+
+   if (state->shader_props.load_dst &&
+       active_cmd->sources[0].mapping_count == 1U) {
+      if (active_cmd != &int_cmd) {
+         int_cmd = *active_cmd;
+         active_cmd = &int_cmd;
+      }
+
+      pvr_rect_intersect(&int_cmd.scissor,
+                         &int_cmd.sources[0].mappings[0U].dst_rect,
+                         &int_cmd.scissor);
    }
 
    return pvr_3d_copy_blit_core(ctx,

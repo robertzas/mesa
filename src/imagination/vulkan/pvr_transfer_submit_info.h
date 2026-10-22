@@ -88,6 +88,9 @@ struct pvr_transfer_3d_state {
    /* Properties of the USC shader. */
    struct pvr_tq_shader_properties shader_props;
 
+   bool load_clear;
+   struct pvr_transfer_cmd_surface clear_surface;
+
    /* TODO: Use pvr_dev_addr_t of an offset type for these. */
    uint32_t pds_shader_task_offset;
    uint32_t tex_state_data_offset;

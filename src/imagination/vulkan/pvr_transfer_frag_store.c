@@ -127,7 +127,7 @@ static uint32_t pvr_transfer_frag_shader_key(
    hash |= layer->sample;
 
    shift_hash(hash, 1U);
-   hash |= (uint32_t)false;
+   hash |= (uint32_t)shader_props->load_dst;
 
    shift_hash(hash, 1U);
    hash |= (uint32_t)false;
@@ -204,6 +204,16 @@ static VkResult pvr_transfer_frag_store_entry_data_compile(
       next_free_sh_reg + sampler_desc_offset;
    sh_reg_layout->combined_image_samplers.count = 1;
    next_free_sh_reg += sizeof(struct pvr_combined_image_sampler_descriptor) / 4;
+
+   if (shader_props->load_dst) {
+      sh_reg_layout->combined_image_samplers.offsets[1].image =
+         next_free_sh_reg + image_desc_offset;
+      sh_reg_layout->combined_image_samplers.offsets[1].sampler =
+         next_free_sh_reg + sampler_desc_offset;
+      sh_reg_layout->combined_image_samplers.count = 2;
+      next_free_sh_reg +=
+         sizeof(struct pvr_combined_image_sampler_descriptor) / 4;
+   }
 
    /* TODO: Handle dynamic_const_regs used for PVR_INT_COORD_SET_FLOATS_{4,6}, Z
     * position, texel unwind, etc. when compiler adds support for them.
