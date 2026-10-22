@@ -1126,22 +1126,26 @@ static void pvr_frag_state_stream_init(struct pvr_render_ctx *ctx,
        *  - zload_format is set to a sensible default above, and
        *  - job->depth_clear_value is set to a sensible default in that case.
        */
-      switch (zload_format) {
-      case ROGUE_CR_ZLS_FORMAT_TYPE_F32Z:
-      case ROGUE_CR_ZLS_FORMAT_TYPE_F64Z:
+      if (PVR_HAS_FEATURE(dev_info, simple_internal_parameter_format_v1)) {
          value.value = fui(depth_clear);
-         break;
+      } else {
+         switch (zload_format) {
+         case ROGUE_CR_ZLS_FORMAT_TYPE_F32Z:
+         case ROGUE_CR_ZLS_FORMAT_TYPE_F64Z:
+            value.value = fui(depth_clear);
+            break;
 
-      case ROGUE_CR_ZLS_FORMAT_TYPE_16BITINT:
-         value.value = _mesa_float_to_unorm(depth_clear, 16);
-         break;
+         case ROGUE_CR_ZLS_FORMAT_TYPE_16BITINT:
+            value.value = _mesa_float_to_unorm(depth_clear, 16);
+            break;
 
-      case ROGUE_CR_ZLS_FORMAT_TYPE_24BITINT:
-         value.value = _mesa_float_to_unorm(depth_clear, 24);
-         break;
+         case ROGUE_CR_ZLS_FORMAT_TYPE_24BITINT:
+            value.value = _mesa_float_to_unorm(depth_clear, 24);
+            break;
 
-      default:
-         UNREACHABLE("Unsupported depth format");
+         default:
+            UNREACHABLE("Unsupported depth format");
+         }
       }
    }
    stream_ptr += pvr_cmd_length(CR_ISP_BGOBJDEPTH);
