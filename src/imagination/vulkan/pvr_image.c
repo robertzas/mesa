@@ -29,6 +29,8 @@
 #include <string.h>
 
 #include "drm-uapi/drm_fourcc.h"
+#include "util/detect_os.h"
+#include "vk_android.h"
 #include "pvr_buffer.h"
 #include "pvr_device.h"
 #include "pvr_device_info.h"
@@ -258,6 +260,25 @@ static VkResult pvr_pick_modifier(const VkImageCreateInfo *pCreateInfo,
    return VK_SUCCESS;
 }
 
+static void
+pvr_image_init_explicit(struct pvr_device *device,
+                        const VkImageCreateInfo *pCreateInfo,
+                        VkImageDrmFormatModifierExplicitCreateInfoEXT *eci,
+                        struct pvr_image *image)
+{
+   VkImageCreateInfo create_info = *pCreateInfo;
+
+   if (eci->drmFormatModifier == DRM_FORMAT_MOD_INVALID)
+      eci->drmFormatModifier = DRM_FORMAT_MOD_LINEAR;
+
+   eci->pNext = create_info.pNext;
+   create_info.pNext = eci;
+   create_info.tiling = VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT;
+   image->vk.tiling = VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT;
+
+   pvr_image_init(device, &create_info, image);
+}
+
 VkResult pvr_CreateImage(VkDevice _device,
                          const VkImageCreateInfo *pCreateInfo,
                          const VkAllocationCallbacks *pAllocator,
@@ -265,6 +286,7 @@ VkResult pvr_CreateImage(VkDevice _device,
 {
    VK_FROM_HANDLE(pvr_device, device, _device);
    struct pvr_image *image;
+   VkResult result;
 
    if (wsi_common_is_swapchain_image(pCreateInfo)) {
       return wsi_common_create_swapchain_image(&device->pdevice->wsi_device,
@@ -277,11 +299,45 @@ VkResult pvr_CreateImage(VkDevice _device,
    if (!image)
       return vk_error(device, VK_ERROR_OUT_OF_HOST_MEMORY);
 
-   pvr_image_init(device, pCreateInfo, image);
+   if (vk_image_is_android_hardware_buffer(&image->vk) ||
+       vk_image_is_android_native_buffer_alias(&image->vk)) {
+      result = vk_android_init_deferred_image(&device->vk,
+                                              &image->vk,
+                                              pCreateInfo,
+                                              pAllocator);
+      if (result != VK_SUCCESS)
+         goto err_destroy_image;
+   } else if (vk_image_is_android_native_buffer(&image->vk)) {
+      VkImageDrmFormatModifierExplicitCreateInfoEXT eci;
+      VkSubresourceLayout layouts[PVR_MAX_PLANE_COUNT];
+
+      result = vk_android_get_anb_layout(pCreateInfo,
+                                         &eci,
+                                         layouts,
+                                         PVR_MAX_PLANE_COUNT);
+      if (result != VK_SUCCESS)
+         goto err_destroy_image;
+
+      pvr_image_init_explicit(device, pCreateInfo, &eci, image);
+
+      result = vk_android_import_anb(&device->vk,
+                                     pCreateInfo,
+                                     pAllocator,
+                                     &image->vk);
+      if (result != VK_SUCCESS)
+         goto err_destroy_image;
+   } else {
+      pvr_image_init(device, pCreateInfo, image);
+   }
 
    *pImage = pvr_image_to_handle(image);
 
    return VK_SUCCESS;
+
+err_destroy_image:
+   pvr_image_fini(device, image);
+   vk_image_destroy(&device->vk, pAllocator, &image->vk);
+   return result;
 }
 
 void pvr_DestroyImage(VkDevice _device,
@@ -365,13 +421,58 @@ VkResult pvr_BindImageMemory2(VkDevice _device,
                               const VkBindImageMemoryInfo *pBindInfos)
 {
    VK_FROM_HANDLE(pvr_device, device, _device);
+   VkResult result;
    uint32_t i;
 
    for (i = 0; i < bindInfoCount; i++) {
       VK_FROM_HANDLE(pvr_device_memory, mem, pBindInfos[i].memory);
       VK_FROM_HANDLE(pvr_image, image, pBindInfos[i].image);
       VkDeviceSize offset = pBindInfos[i].memoryOffset;
-      VkResult result;
+
+#if DETECT_OS_ANDROID
+      if (vk_image_is_android_hardware_buffer(&image->vk) ||
+          vk_image_is_android_native_buffer_alias(&image->vk)) {
+         const VkNativeBufferANDROID *anb =
+            vk_find_struct_const(pBindInfos[i].pNext, NATIVE_BUFFER_ANDROID);
+         VkImageCreateInfo *deferred = image->vk.android_deferred_create_info;
+         VkImageDrmFormatModifierExplicitCreateInfoEXT eci;
+         VkSubresourceLayout layouts[PVR_MAX_PLANE_COUNT];
+
+         if (vk_image_is_android_native_buffer_alias(&image->vk)) {
+            VkNativeBufferANDROID local_anb = *anb;
+
+            local_anb.pNext = deferred->pNext;
+            deferred->pNext = &local_anb;
+            result = vk_android_get_anb_layout(deferred,
+                                               &eci,
+                                               layouts,
+                                               PVR_MAX_PLANE_COUNT);
+            deferred->pNext = NULL;
+         } else {
+            result = vk_android_get_ahb_layout(mem->vk.ahardware_buffer,
+                                               &eci,
+                                               layouts,
+                                               PVR_MAX_PLANE_COUNT);
+         }
+
+         if (result != VK_SUCCESS)
+            goto err_unbind;
+
+         pvr_image_init_explicit(device, deferred, &eci, image);
+
+         if (vk_image_is_android_native_buffer_alias(&image->vk)) {
+            result = vk_android_import_anb_memory(&device->vk,
+                                                  &image->vk,
+                                                  anb,
+                                                  &device->vk.alloc);
+            if (result != VK_SUCCESS)
+               goto err_unbind;
+
+            mem = pvr_device_memory_from_handle(image->vk.anb_memory);
+            offset = 0;
+         }
+      }
+#endif
 
 #if defined(PVR_USE_WSI_PLATFORM)
       const VkBindImageMemorySwapchainInfoKHR *swapchain_info =
@@ -396,18 +497,20 @@ VkResult pvr_BindImageMemory2(VkDevice _device,
                                image->alignment,
                                &image->vma,
                                &image->dev_addr);
-      if (result != VK_SUCCESS) {
-         while (i--) {
-            VK_FROM_HANDLE(pvr_image, image, pBindInfos[i].image);
-
-            pvr_unbind_memory(device, image->vma);
-         }
-
-         return result;
-      }
+      if (result != VK_SUCCESS)
+         goto err_unbind;
    }
 
    return VK_SUCCESS;
+
+err_unbind:
+   while (i--) {
+      VK_FROM_HANDLE(pvr_image, image, pBindInfos[i].image);
+
+      pvr_unbind_memory(device, image->vma);
+   }
+
+   return result;
 }
 
 void pvr_get_image_subresource_layout(const struct pvr_image *image,

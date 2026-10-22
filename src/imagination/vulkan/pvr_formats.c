@@ -21,6 +21,7 @@
  * SOFTWARE.
  */
 
+#include "vk_android.h"
 #include <assert.h>
 #include <stdbool.h>
 #include <stddef.h>
@@ -882,6 +883,10 @@ VkResult pvr_GetPhysicalDeviceImageFormatProperties2(
             VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT |
             VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
          break;
+      case VK_EXTERNAL_MEMORY_HANDLE_TYPE_ANDROID_HARDWARE_BUFFER_BIT_ANDROID:
+         return vk_android_get_ahb_image_properties(physicalDevice,
+                                                    pImageFormatInfo,
+                                                    pImageFormatProperties);
       default:
          return vk_error(pdevice, VK_ERROR_FORMAT_NOT_SUPPORTED);
       }
@@ -932,6 +937,11 @@ void pvr_GetPhysicalDeviceExternalBufferProperties(
       goto unsupported;
 
    switch (pExternalBufferInfo->handleType) {
+   case VK_EXTERNAL_MEMORY_HANDLE_TYPE_ANDROID_HARDWARE_BUFFER_BIT_ANDROID:
+      vk_android_get_ahb_buffer_properties(physicalDevice,
+                                           pExternalBufferInfo,
+                                           pExternalBufferProperties);
+      return;
    case VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT:
    case VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT:
       /* clang-format off */

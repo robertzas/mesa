@@ -59,6 +59,7 @@
 #include "pvr_util.h"
 #include "pvr_winsys.h"
 #include "pvr_wsi.h"
+#include "util/detect_os.h"
 #include "util/log.h"
 #include "util/macros.h"
 #include "util/mesa-blake3.h"
@@ -73,6 +74,10 @@
 #include "vk_physical_device_properties.h"
 #include "vk_sampler.h"
 #include "vk_util.h"
+
+#if DETECT_OS_ANDROID
+#include <vndk/hardware_buffer.h>
+#endif
 
 /** Gets the amount of memory to allocate per-core for a tile buffer. */
 static uint32_t
@@ -199,7 +204,6 @@ VkResult pvr_AllocateMemory(VkDevice _device,
    VkResult result;
 
    assert(pAllocateInfo->sType == VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO);
-   assert(pAllocateInfo->allocationSize > 0);
 
    const VkMemoryType *mem_type =
       &device->pdevice->memory.memoryTypes[pAllocateInfo->memoryTypeIndex];
@@ -244,7 +248,21 @@ VkResult pvr_AllocateMemory(VkDevice _device,
       }
    }
 
-   if (fd_info && fd_info->handleType) {
+   if (mem->vk.ahardware_buffer) {
+#if DETECT_OS_ANDROID
+      const native_handle_t *handle =
+         AHardwareBuffer_getNativeHandle(mem->vk.ahardware_buffer);
+
+      assert(handle->numFds > 0);
+      result = device->ws->ops->buffer_create_from_fd(device->ws,
+                                                      handle->data[0],
+                                                      &mem->bo);
+#else
+      result = VK_ERROR_FEATURE_NOT_PRESENT;
+#endif
+      if (result != VK_SUCCESS)
+         goto err_vk_device_memory_destroy;
+   } else if (fd_info && fd_info->handleType) {
       assert(
          fd_info->handleType == VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT ||
          fd_info->handleType == VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT);

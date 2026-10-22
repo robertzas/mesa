@@ -18,11 +18,13 @@
 
 #include "util/disk_cache.h"
 #include "util/ralloc.h"
+#include "util/detect_os.h"
 #include "util/os_misc.h"
 
 #include "vk_util.h"
 #include "vk_log.h"
 #include "vk_memory.h"
+#include "vk_android.h"
 
 #include "hwdef/pvr_hw_utils.h"
 #include "hwdef/rogue_hw_utils.h"
@@ -248,6 +250,13 @@ static void pvr_physical_device_get_supported_extensions(
 #endif
       .IMG_filter_linear_2d = true,
    };
+
+#if DETECT_OS_ANDROID
+   if (vk_android_get_ugralloc()) {
+      extensions->ANDROID_external_memory_android_hardware_buffer = true;
+      extensions->ANDROID_native_buffer = true;
+   }
+#endif
 }
 
 static void pvr_physical_device_get_supported_features(
