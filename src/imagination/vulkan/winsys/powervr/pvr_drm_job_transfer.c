@@ -132,28 +132,34 @@ VkResult pvr_drm_winsys_transfer_submit(
    const struct pvr_drm_winsys_transfer_ctx *drm_ctx =
       to_pvr_drm_winsys_transfer_ctx(ctx);
 
-   struct drm_pvr_sync_op sync_ops[2];
-
-   struct drm_pvr_job job_args = {
-      .type = DRM_PVR_JOB_TYPE_TRANSFER_FRAG,
-      .cmd_stream = (__u64)&submit_info->cmds[0].fw_stream[0],
-      .cmd_stream_len = submit_info->cmds[0].fw_stream_len,
-      .flags = pvr_winsys_transfer_flags_to_drm(&submit_info->cmds[0].flags),
-      .context_handle = drm_ctx->handle,
-      .sync_ops = DRM_PVR_OBJ_ARRAY(0, sync_ops),
-   };
+   struct drm_pvr_sync_op first_ops[2], last_op;
+   struct drm_pvr_job jobs[PVR_TRANSFER_MAX_PREPARES_PER_SUBMIT];
+   const uint32_t last = submit_info->cmd_count - 1U;
+   uint32_t first_op_count = 0;
 
    struct drm_pvr_ioctl_submit_jobs_args args = {
-      .jobs = DRM_PVR_OBJ_ARRAY(1, &job_args),
+      .jobs = DRM_PVR_OBJ_ARRAY(submit_info->cmd_count, jobs),
    };
 
-   assert(submit_info->cmd_count == 1);
+   assert(submit_info->cmd_count >= 1 &&
+          submit_info->cmd_count <= ARRAY_SIZE(jobs));
+
+   for (uint32_t i = 0; i < submit_info->cmd_count; i++) {
+      jobs[i] = (struct drm_pvr_job){
+         .type = DRM_PVR_JOB_TYPE_TRANSFER_FRAG,
+         .cmd_stream = (__u64)&submit_info->cmds[i].fw_stream[0],
+         .cmd_stream_len = submit_info->cmds[i].fw_stream_len,
+         .flags = pvr_winsys_transfer_flags_to_drm(&submit_info->cmds[i].flags),
+         .context_handle = drm_ctx->handle,
+         .sync_ops = DRM_PVR_OBJ_ARRAY(0, first_ops),
+      };
+   }
 
    if (submit_info->wait) {
       struct vk_sync *sync = submit_info->wait;
 
       assert(!(sync->flags & VK_SYNC_IS_TIMELINE));
-      sync_ops[job_args.sync_ops.count++] = (struct drm_pvr_sync_op){
+      first_ops[first_op_count++] = (struct drm_pvr_sync_op){
          .handle = vk_sync_as_drm_syncobj(sync)->syncobj,
          .flags = DRM_PVR_SYNC_OP_FLAG_WAIT |
                   DRM_PVR_SYNC_OP_FLAG_HANDLE_TYPE_SYNCOBJ,
@@ -163,13 +169,22 @@ VkResult pvr_drm_winsys_transfer_submit(
 
    if (signal_sync) {
       assert(!(signal_sync->flags & VK_SYNC_IS_TIMELINE));
-      sync_ops[job_args.sync_ops.count++] = (struct drm_pvr_sync_op){
+      last_op = (struct drm_pvr_sync_op){
          .handle = vk_sync_as_drm_syncobj(signal_sync)->syncobj,
          .flags = DRM_PVR_SYNC_OP_FLAG_SIGNAL |
                   DRM_PVR_SYNC_OP_FLAG_HANDLE_TYPE_SYNCOBJ,
          .value = 0,
       };
+      if (last == 0)
+         first_ops[first_op_count++] = last_op;
+      else
+         jobs[last].sync_ops =
+            (struct drm_pvr_obj_array)DRM_PVR_OBJ_ARRAY(1, &last_op);
    }
+
+   if (first_op_count)
+      jobs[0].sync_ops =
+         (struct drm_pvr_obj_array)DRM_PVR_OBJ_ARRAY(first_op_count, first_ops);
 
    /* Returns VK_ERROR_OUT_OF_DEVICE_MEMORY to match pvrsrv. */
    return pvr_ioctlf(drm_ws->base.render_fd,
