@@ -4598,7 +4598,7 @@ pco_trans_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data, void *mem_ctx)
    }
 
    if (pco_should_print_shader(shader))
-      pco_print_shader(shader, stdout, "before passes");
+      pco_print_shader(shader, pco_debug_out, "before passes");
 
    return shader;
 }

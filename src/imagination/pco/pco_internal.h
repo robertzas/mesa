@@ -100,6 +100,7 @@ extern const char *pco_skip_passes;
    unlikely(pco_debug_print &(PCO_DEBUG_PRINT_##flag))
 
 extern bool pco_color;
+extern FILE *pco_debug_out;
 
 void pco_debug_init(void);
 

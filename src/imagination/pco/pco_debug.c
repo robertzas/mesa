@@ -78,6 +78,9 @@ const char *pco_skip_passes = "";
 DEBUG_GET_ONCE_OPTION(pco_color, "PCO_COLOR", NULL)
 bool pco_color = false;
 
+DEBUG_GET_ONCE_OPTION(pco_debug_file, "PCO_DEBUG_FILE", NULL)
+FILE *pco_debug_out = NULL;
+
 static void pco_debug_init_once(void)
 {
    /* Get debug flags. */
@@ -85,10 +88,19 @@ static void pco_debug_init_once(void)
    pco_debug_print = debug_get_option_pco_debug_print();
    pco_skip_passes = debug_get_option_pco_skip_passes();
 
+   const char *debug_file = debug_get_option_pco_debug_file();
+   if (debug_file) {
+      pco_debug_out = fopen(debug_file, "a");
+      if (pco_debug_out)
+         setvbuf(pco_debug_out, NULL, _IOLBF, 0);
+   }
+   if (!pco_debug_out)
+      pco_debug_out = stdout;
+
    /* Get/parse color option. */
    const char *color_opt = debug_get_option_pco_color();
    if (!color_opt || !strcmp(color_opt, "auto") || !strcmp(color_opt, "a"))
-      pco_color = isatty(fileno(stdout));
+      pco_color = isatty(fileno(pco_debug_out));
    else if (!strcmp(color_opt, "on") || !strcmp(color_opt, "1"))
       pco_color = true;
    else if (!strcmp(color_opt, "off") || !strcmp(color_opt, "0"))

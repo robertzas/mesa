@@ -131,10 +131,10 @@ void pco_encode_ir(pco_ctx *ctx, pco_shader *shader)
    }
 
    if (pco_should_print_binary(shader))
-      pco_print_binary(shader, stdout, "after encoding");
+      pco_print_binary(shader, pco_debug_out, "after encoding");
 
    if (pco_should_print_stats(shader))
-      pco_print_shader_stats(shader, stdout);
+      pco_print_shader_stats(shader, pco_debug_out);
 }
 
 /**

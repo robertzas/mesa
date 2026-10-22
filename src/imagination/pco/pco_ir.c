@@ -62,5 +62,5 @@ void pco_process_ir(pco_ctx *ctx, pco_shader *shader)
    pco_validate_shader(shader, "after passes");
 
    if (pco_should_print_shader(shader))
-      pco_print_shader(shader, stdout, "after passes");
+      pco_print_shader(shader, pco_debug_out, "after passes");
 }

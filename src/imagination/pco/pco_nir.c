@@ -731,7 +731,7 @@ void pco_preprocess_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
 
    if (pco_should_print_nir(nir)) {
       puts("after pco_preprocess_nir:");
-      nir_print_shader(nir, stdout);
+      nir_print_shader(nir, pco_debug_out);
    }
 }
 
@@ -1168,7 +1168,7 @@ void pco_lower_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
 
    if (pco_should_print_nir(nir)) {
       puts("after pco_lower_nir:");
-      nir_print_shader(nir, stdout);
+      nir_print_shader(nir, pco_debug_out);
    }
 }
 
@@ -1291,6 +1291,6 @@ void pco_postprocess_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
 
    if (pco_should_print_nir(nir)) {
       puts("after pco_postprocess_nir:");
-      nir_print_shader(nir, stdout);
+      nir_print_shader(nir, pco_debug_out);
    }
 }
