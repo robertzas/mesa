@@ -233,6 +233,11 @@ static inline const struct pvr_format *
 pvr_get_format(struct pvr_physical_device *pdevice, VkFormat vk_format)
 {
    enum pipe_format format = vk_format_to_pipe_format(vk_format);
+   if (vk_format_is_block_compressed(vk_format) &&
+       !PVR_HAS_FEATURE(&pdevice->dev_info, tpu_image_state_v2)) {
+      return NULL;
+   }
+
    if (format < pdevice->formats.count &&
        pdevice->formats.formats[format].bind != 0) {
       return &pdevice->formats.formats[format];

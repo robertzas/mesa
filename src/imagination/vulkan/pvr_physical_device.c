@@ -276,7 +276,7 @@ static void pvr_physical_device_get_supported_features(
       .alphaToOne = true,
       .multiViewport = false,
       .samplerAnisotropy = true,
-      .textureCompressionETC2 = true,
+      .textureCompressionETC2 = PVR_HAS_FEATURE(dev_info, tpu_image_state_v2),
       .textureCompressionASTC_LDR = false,
       .textureCompressionBC = false,
       .occlusionQueryPrecise = true,
