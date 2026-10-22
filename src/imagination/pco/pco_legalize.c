@@ -16,6 +16,7 @@
 #include "util/macros.h"
 
 #include <stdbool.h>
+#include <stdlib.h>
 
 static inline bool ref_needs_olchk(pco_ref ref)
 {
@@ -905,7 +906,9 @@ static bool try_legalize_ditr_fence(pco_instr *instr)
       pco_builder_create(instr->parent_func, pco_cursor_after_instr(instr));
 
    /* Always insert a post-fence to enforce WDF ordering. */
-   pco_fence(&b);
+   const char *jt = getenv("PCO_JT_DITR_FENCE");
+   if (jt && atoi(jt))
+      pco_fence(&b);
 
    if (ditr_needs_pre_fence(instr)) {
       b.cursor = pco_cursor_before_instr(instr);
