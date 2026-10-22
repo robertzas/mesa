@@ -1173,6 +1173,10 @@ static void pvr_frag_state_stream_init(struct pvr_render_ctx *ctx,
       value.sample_pos = true;
       value.process_empty_tiles = job->process_empty_tiles ||
                                   pvr_jt_env("PVR_JT_EMPTY_TILES", 0);
+      value.overlap_check_mode = pvr_jt_env("PVR_JT_OLMODE", 0);
+      value.num_tiles_per_usc = pvr_jt_env("PVR_JT_TILES_PER_USC", 0);
+      value.pair_tiles = pvr_jt_env("PVR_JT_PAIR_TILES", 0) & 1;
+      value.pair_tiles_vert = (pvr_jt_env("PVR_JT_PAIR_TILES", 0) >> 1) & 1;
 
       /* For integer depth formats we'll convert the specified floating point
        * depth bias values and specify them as integers. In this mode a depth

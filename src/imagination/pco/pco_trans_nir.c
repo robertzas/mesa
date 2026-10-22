@@ -10,6 +10,7 @@
  * \brief NIR translation functions.
  */
 
+#include "util/u_debug.h"
 #include "compiler/shader_enums.h"
 #include "hwdef/rogue_hw_defs.h"
 #include "pco.h"
@@ -4591,7 +4592,8 @@ pco_trans_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data, void *mem_ctx)
    };
 
    if (shader->stage == MESA_SHADER_FRAGMENT)
-      tctx.olchk = !data->fs.uses.olchk_skip;
+      tctx.olchk = !data->fs.uses.olchk_skip &&
+                   !debug_get_bool_option("PCO_JT_NO_OLCHK", false);
 
    nir_foreach_function_with_impl (func, impl, nir) {
       trans_func(&tctx, impl);

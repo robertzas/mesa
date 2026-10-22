@@ -30,6 +30,7 @@
 #include <assert.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 #include <vulkan/vulkan.h>
 
@@ -816,6 +817,12 @@ static void pvr_fragment_state_save(struct pvr_graphics_pipeline *gfx_pipeline,
       fragment_state->pass_type = ROGUE_TA_PASSTYPE_TRANSLUCENT;
    else
       fragment_state->pass_type = ROGUE_TA_PASSTYPE_OPAQUE;
+
+   const char *jt_pass = getenv("PVR_JT_PASS");
+   if (jt_pass && !strcmp(jt_pass, "opaque"))
+      fragment_state->pass_type = ROGUE_TA_PASSTYPE_OPAQUE;
+   else if (jt_pass && !strcmp(jt_pass, "translucent"))
+      fragment_state->pass_type = ROGUE_TA_PASSTYPE_TRANSLUCENT;
 
    /* We can't initialize it yet since we still need to generate the PDS
     * programs so set it to `~0` to make sure that we set this up later on.
