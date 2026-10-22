@@ -2138,8 +2138,10 @@ pvr_preprocess_shader_data(pco_data *data,
                       MESA_VK_DYNAMIC_MS_ALPHA_TO_COVERAGE_ENABLE) &&
          !BITSET_TEST(state->dynamic, MESA_VK_DYNAMIC_MS_SAMPLE_MASK) &&
          !BITSET_TEST(state->dynamic, MESA_VK_DYNAMIC_MS_RASTERIZATION_SAMPLES) &&
+         !BITSET_TEST(state->dynamic, MESA_VK_DYNAMIC_MS_ALPHA_TO_ONE_ENABLE) &&
          (!state->ms ||
           (!state->ms->alpha_to_coverage_enable &&
+           !state->ms->alpha_to_one_enable &&
            (state->ms->sample_mask &
             BITFIELD_MASK(state->ms->rasterization_samples)) ==
               BITFIELD_MASK(state->ms->rasterization_samples)));
