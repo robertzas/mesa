@@ -128,6 +128,9 @@ typedef struct _pco_fs_data {
    struct {
       bool color_write_enable;
    } meta_present;
+
+   bool ms_trivial;
+   bool unwritten_outputs;
 } pco_fs_data;
 
 /** PCO compute shader-specific data. */

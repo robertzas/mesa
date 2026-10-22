@@ -803,7 +803,7 @@ static void pvr_fragment_state_save(struct pvr_graphics_pipeline *gfx_pipeline,
       fragment_state->pass_type = ROGUE_TA_PASSTYPE_DEPTH_FEEDBACK;
    else if (shader_data->fs.uses.discard)
       fragment_state->pass_type = ROGUE_TA_PASSTYPE_PUNCH_THROUGH;
-   else if (shader_data->fs.uses.fbfetch)
+   else if (shader_data->fs.uses.fbfetch || shader_data->fs.unwritten_outputs)
       fragment_state->pass_type = ROGUE_TA_PASSTYPE_TRANSLUCENT;
    else
       fragment_state->pass_type = ROGUE_TA_PASSTYPE_OPAQUE;
@@ -1507,8 +1507,10 @@ pvr_setup_fs_outputs(pco_data *data,
          continue;
 
       var = nir_find_variable_with_location(nir, nir_var_shader_out, location);
-      if (!var)
+      if (!var) {
+         fs->unwritten_outputs = true;
          continue;
+      }
 
       mrt_resource = &hw_subpass->setup.mrt_resources[u];
       tile_buffer = fs->output_tile_buffers & BITFIELD_BIT(u);
@@ -1566,8 +1568,10 @@ static void pvr_setup_fs_outputs_mrt(pco_data *data,
       nir_variable *var;
 
       var = nir_find_variable_with_location(nir, nir_var_shader_out, location);
-      if (!var)
+      if (!var) {
+         fs->unwritten_outputs = true;
          continue;
+      }
 
       tile_buffer = fs->output_tile_buffers & BITFIELD_BIT(u);
 
@@ -2128,6 +2132,17 @@ pvr_preprocess_shader_data(pco_data *data,
       data->fs.uses.alpha_to_coverage = false;
       if (state->ms)
          data->fs.uses.alpha_to_coverage = state->ms->alpha_to_coverage_enable;
+
+      data->fs.ms_trivial =
+         !BITSET_TEST(state->dynamic,
+                      MESA_VK_DYNAMIC_MS_ALPHA_TO_COVERAGE_ENABLE) &&
+         !BITSET_TEST(state->dynamic, MESA_VK_DYNAMIC_MS_SAMPLE_MASK) &&
+         !BITSET_TEST(state->dynamic, MESA_VK_DYNAMIC_MS_RASTERIZATION_SAMPLES) &&
+         (!state->ms ||
+          (!state->ms->alpha_to_coverage_enable &&
+           (state->ms->sample_mask &
+            BITFIELD_MASK(state->ms->rasterization_samples)) ==
+              BITFIELD_MASK(state->ms->rasterization_samples)));
 
       if (BITSET_TEST(state->dynamic, MESA_VK_DYNAMIC_CB_COLOR_WRITE_ENABLES) ||
           (state->cb && state->cb->color_write_enables !=
