@@ -2089,6 +2089,22 @@ static pco_instr *lower_smp(trans_ctx *tctx,
    pco_smp_flags smp_flags = { ._ = nir_intrinsic_smp_flags_pco(intr) };
    unsigned data_comps = nir_intrinsic_range(intr);
 
+   nir_alu_instr *data_vec = nir_src_as_alu(intr->src[0]);
+   if (data_vec && nir_op_is_vec(data_vec->op) &&
+       data_comps < nir_op_infos[data_vec->op].num_inputs) {
+      pco_ref comps[NIR_MAX_VEC_COMPONENTS];
+      for (unsigned c = 0; c < data_comps; ++c)
+         comps[c] = pco_ref_nir_alu_src_t(data_vec, c, tctx);
+
+      if (data_comps == 1) {
+         data = comps[0];
+      } else {
+         data = pco_ref_new_ssa(tctx->func, 32, data_comps);
+         pco_instr *vec = pco_vec(&tctx->b, data, data_comps, comps);
+         split_dest_comps(tctx, vec, data);
+      }
+   }
+
    data = pco_ref_chans(data, data_comps);
 
    unsigned chans = pco_ref_get_chans(*dest);
