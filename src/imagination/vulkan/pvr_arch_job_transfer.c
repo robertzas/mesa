@@ -25,6 +25,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 #include <vulkan/vulkan.h>
 
@@ -59,6 +60,24 @@
 #include "pdsc/programs/pdsc_coeff.h"
 #include "pdsc/programs/pdsc_pixel_event.h"
 #include "pdsc/programs/pdsc_texture_uniform.h"
+
+static int pvr_jt_tq_fmt(void)
+{
+   static int v = -1;
+
+   if (v < 0) {
+      const char *e = getenv("PVR_JT_TQ_FMT");
+      v = e ? atoi(e) : 0;
+   }
+   return v;
+}
+
+#define PVR_JT_TQ_SIPF(dev_info)                                     \
+   (PVR_HAS_FEATURE(dev_info, simple_internal_parameter_format) &&   \
+    pvr_jt_tq_fmt() != 2)
+#define PVR_JT_TQ_SIPF2(dev_info)                                    \
+   (PVR_HAS_FEATURE(dev_info, simple_internal_parameter_format_v2) || \
+    (PVR_JT_TQ_SIPF(dev_info) && pvr_jt_tq_fmt() == 1))
 
 #define PVR_TRANSFER_MAX_CUSTOM_RECTS 3U
 
@@ -3062,7 +3081,7 @@ static void pvr_tsp_floats(const struct pvr_device_info *dev_info,
       ftmp *= recips[i >> 1U];
 
       tmp = fui(ftmp);
-      if (!PVR_HAS_FEATURE(dev_info, simple_internal_parameter_format))
+      if (!PVR_JT_TQ_SIPF(dev_info))
          tmp = XXH_rotl32(tmp, 1U);
 
       normalized[i] = tmp;
@@ -3075,7 +3094,7 @@ static void pvr_tsp_floats(const struct pvr_device_info *dev_info,
    if (z_present) {
       uint32_t tmp = fui(z_value * recips[2U]);
 
-      if (!PVR_HAS_FEATURE(dev_info, simple_internal_parameter_format))
+      if (!PVR_JT_TQ_SIPF(dev_info))
          tmp = XXH_rotl32(tmp, 1U);
 
       for (uint32_t i = 8U; i < 12U; i++)
@@ -3179,7 +3198,7 @@ pvr_isp_prim_block_tsp_vertex_block(const struct pvr_device_info *dev_info,
       }
    }
 
-   if (!PVR_HAS_FEATURE(dev_info, simple_internal_parameter_format)) {
+   if (!PVR_JT_TQ_SIPF(dev_info)) {
       /* Skipped optional primitive id. */
       for (uint32_t i = 0U; i < tsp_comp_format_in_dw; i++)
          *cs_ptr++ = 0x88888888U;
@@ -3265,7 +3284,7 @@ static void pvr_isp_prim_block_pds_state(const struct pvr_device_info *dev_info,
    cs_ptr++;
 
    /* Get back to 64 bits boundary. */
-   if (PVR_HAS_FEATURE(dev_info, simple_internal_parameter_format))
+   if (PVR_JT_TQ_SIPF(dev_info))
       cs_ptr++;
 
    *cs_ptr_out = cs_ptr;
@@ -3279,7 +3298,7 @@ static void pvr_isp_prim_block_isp_state(const struct pvr_device_info *dev_info,
                                          uint32_t **const cs_ptr_out)
 {
    const bool has_simple_internal_parameter_format_v2 =
-      PVR_HAS_FEATURE(dev_info, simple_internal_parameter_format_v2);
+      PVR_JT_TQ_SIPF2(dev_info);
    uint32_t *cs_ptr = *cs_ptr_out;
 
    if (has_simple_internal_parameter_format_v2) {
@@ -3365,7 +3384,7 @@ pvr_isp_prim_block_index_block(const struct pvr_device_info *dev_info,
 {
    uint32_t *cs_ptr = *cs_ptr_out;
 
-   if (PVR_HAS_FEATURE(dev_info, simple_internal_parameter_format)) {
+   if (PVR_JT_TQ_SIPF(dev_info)) {
       for (uint32_t i = 0U; i < DIV_ROUND_UP(num_mappings, 2U); i++) {
          const uint32_t idx = i * 8U;
 
@@ -3447,7 +3466,7 @@ pvr_int32_to_isp_xy_vtx(const struct pvr_device_info *dev_info,
                         bool bias,
                         uint32_t *word_out)
 {
-   if (PVR_HAS_FEATURE(dev_info, simple_internal_parameter_format)) {
+   if (PVR_JT_TQ_SIPF(dev_info)) {
       const uint32_t max_fractional = ROGUE_IPF_ISP_VERTEX_XY_SIPF_FRAC_MAX_VAL;
       const uint32_t max_integer = ROGUE_IPF_ISP_VERTEX_XY_SIPF_INTEGER_MAX_VAL;
 
@@ -3549,7 +3568,7 @@ pvr_isp_prim_block_isp_vertices(const struct pvr_device_info *dev_info,
       if (result != VK_SUCCESS)
          return result;
 
-      if (PVR_HAS_FEATURE(dev_info, simple_internal_parameter_format)) {
+      if (PVR_JT_TQ_SIPF(dev_info)) {
          pvr_csb_pack ((uint64_t *)cs_ptr, IPF_ISP_VERTEX_WORD_SIPF, word) {
             word.y = top;
             word.x = left;
@@ -3666,7 +3685,7 @@ pvr_isp_primitive_block_size(const struct pvr_device_info *dev_info,
    tsp_data_size = PVR_DW_TO_BYTES(num_isp_vertices * PVR_TRANSFER_NUM_LAYERS *
                                    num_tsp_vertices_per_isp_vertex);
 
-   if (PVR_HAS_FEATURE(dev_info, simple_internal_parameter_format)) {
+   if (PVR_JT_TQ_SIPF(dev_info)) {
       /* An XYZ vertex is 16/16/32 bits => 8 bytes. */
       isp_vertex_data_size_dw = num_isp_vertices * 2U;
 
@@ -3737,7 +3756,7 @@ pvr_isp_primitive_block(const struct pvr_device_info *dev_info,
       PVR_DW_TO_BYTES(num_isp_vertices * PVR_TRANSFER_NUM_LAYERS *
                       num_tsp_vertices_per_isp_vert);
 
-   if (PVR_HAS_FEATURE(dev_info, simple_internal_parameter_format)) {
+   if (PVR_JT_TQ_SIPF(dev_info)) {
       tsp_comp_format_in_dw = 0U;
    } else {
       tsp_comp_format_in_dw = color_fill ? 0U : PVR_TRANSFER_NUM_LAYERS;
@@ -3751,7 +3770,7 @@ pvr_isp_primitive_block(const struct pvr_device_info *dev_info,
 
    cs_ptr_start = *cs_ptr_out;
 
-   if (PVR_HAS_FEATURE(dev_info, simple_internal_parameter_format)) {
+   if (PVR_JT_TQ_SIPF(dev_info)) {
       /* This includes:
        *    Vertex formats.
        *    ISP state words.
@@ -3851,7 +3870,7 @@ pvr_transfer_prim_blocks_per_alloc(const struct pvr_device_info *dev_info)
 {
    uint32_t ret = PVR_DW_TO_BYTES(ROGUE_IPF_CONTROL_STREAM_SIZE_DWORDS);
 
-   if (PVR_HAS_FEATURE(dev_info, simple_internal_parameter_format))
+   if (PVR_JT_TQ_SIPF(dev_info))
       return ret / sizeof(uint64_t) / 2U;
 
    return ret / sizeof(uint32_t) / 2U - 1U;
@@ -3860,7 +3879,7 @@ pvr_transfer_prim_blocks_per_alloc(const struct pvr_device_info *dev_info)
 static inline uint32_t
 pvr_transfer_max_quads_per_pb(const struct pvr_device_info *dev_info)
 {
-   return PVR_HAS_FEATURE(dev_info, simple_internal_parameter_format) ? 4U
+   return PVR_JT_TQ_SIPF(dev_info) ? 4U
                                                                       : 16U;
 }
 
@@ -4191,7 +4210,7 @@ static VkResult pvr_isp_ctrl_stream(const struct pvr_device_info *dev_info,
 
          while (rem_mappings > 0U) {
             const uint32_t min_free_ctrl_stream_words =
-               PVR_HAS_FEATURE(dev_info, simple_internal_parameter_format) ? 2
+               PVR_JT_TQ_SIPF(dev_info) ? 2
                                                                            : 3;
             const uint32_t num_mappings =
                MIN2(max_mappings_per_pb, rem_mappings);
@@ -4207,8 +4226,7 @@ static VkResult pvr_isp_ctrl_stream(const struct pvr_device_info *dev_info,
                   num_region_arrays *
                   PVR_DW_TO_BYTES(ROGUE_IPF_CONTROL_STREAM_SIZE_DWORDS);
 
-               if (PVR_HAS_FEATURE(dev_info,
-                                   simple_internal_parameter_format_v2)) {
+               if (PVR_JT_TQ_SIPF2(dev_info)) {
                   uint32_t link_addr;
 
                   pvr_csb_pack (&link_addr,
@@ -4266,8 +4284,7 @@ static VkResult pvr_isp_ctrl_stream(const struct pvr_device_info *dev_info,
 
             prim_blk_addr.addr += stream_start_offset;
 
-            if (PVR_HAS_FEATURE(dev_info,
-                                simple_internal_parameter_format_v2)) {
+            if (PVR_JT_TQ_SIPF2(dev_info)) {
                uint8_t *cs_byte_ptr = (uint8_t *)cs_ptr;
                uint32_t tmp;
 
@@ -4369,7 +4386,7 @@ static VkResult pvr_isp_ctrl_stream(const struct pvr_device_info *dev_info,
    if (PVR_HAS_FEATURE(dev_info, ipf_creq_pf))
       assert((num_region_arrays > 1) == was_linked);
 
-   if (PVR_HAS_FEATURE(dev_info, simple_internal_parameter_format_v2)) {
+   if (PVR_JT_TQ_SIPF2(dev_info)) {
       uint8_t *cs_byte_ptr = (uint8_t *)cs_ptr;
       uint32_t tmp;
 
@@ -4397,7 +4414,7 @@ static VkResult pvr_isp_ctrl_stream(const struct pvr_device_info *dev_info,
       reg.mode_type = ROGUE_CR_ISP_RENDER_MODE_TYPE_FAST_2D;
    }
 
-   if (PVR_HAS_FEATURE(dev_info, simple_internal_parameter_format_v2) &&
+   if (PVR_JT_TQ_SIPF2(dev_info) &&
        PVR_HAS_FEATURE(dev_info, ipf_creq_pf)) {
       pvr_csb_pack (&regs->isp_rgn, CR_ISP_RGN_SIPF, isp_rgn) {
          /* Bit 0 in CR_ISP_RGN.cs_size_ipf_creq_pf is used to indicate the
