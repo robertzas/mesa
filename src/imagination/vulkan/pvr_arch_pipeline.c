@@ -155,12 +155,13 @@ static VkResult pvr_pds_vertex_attrib_program_create_and_upload(
    struct pvr_device *const device,
    const VkAllocationCallbacks *const allocator,
    struct pvr_pds_vertex_primary_program_input *const input,
+   bool robust_vertex_inputs,
    struct pvr_pds_attrib_program *const program_out)
 {
    const size_t const_entries_size_in_bytes =
       pvr_pds_get_max_vertex_program_const_map_size_in_bytes(
          &device->pdevice->dev_info,
-         device->vk.enabled_features.robustBufferAccess);
+         robust_vertex_inputs);
    struct pvr_pds_upload *const program = &program_out->program;
    struct pvr_pds_info *const info = &program_out->info;
    struct pvr_const_map_entry *new_entries;
@@ -187,7 +188,7 @@ static VkResult pvr_pds_vertex_attrib_program_create_and_upload(
       input,
       NULL,
       info,
-      device->vk.enabled_features.robustBufferAccess,
+      robust_vertex_inputs,
       &device->pdevice->dev_info);
 
    code_size_in_dwords = info->code_size_in_dwords;
@@ -208,7 +209,7 @@ static VkResult pvr_pds_vertex_attrib_program_create_and_upload(
       input,
       staging_buffer,
       info,
-      device->vk.enabled_features.robustBufferAccess,
+      robust_vertex_inputs,
       &device->pdevice->dev_info);
 
    assert(info->code_size_in_dwords <= code_size_in_dwords);
@@ -284,6 +285,7 @@ static VkResult pvr_pds_vertex_attrib_programs_create_and_upload(
    const struct pvr_pds_vertex_dma
       dma_descriptions[static const PVR_MAX_VERTEX_ATTRIB_DMAS],
    uint32_t dma_count,
+   bool robust_vertex_inputs,
    pvr_pds_attrib_programs_array_ptr programs_out_ptr)
 {
    struct pvr_pds_vertex_primary_program_input input = {
@@ -360,6 +362,7 @@ static VkResult pvr_pds_vertex_attrib_programs_create_and_upload(
          pvr_pds_vertex_attrib_program_create_and_upload(device,
                                                          allocator,
                                                          &input,
+                                                         robust_vertex_inputs,
                                                          &programs_out[i]);
       if (result != VK_SUCCESS) {
          for (uint32_t j = 0; j < i; j++) {
@@ -417,10 +420,12 @@ static void pvr_pipeline_finish(struct pvr_device *device,
    vk_object_base_finish(&pipeline->base);
 }
 
-static void pvr_early_init_shader_data(pco_data *data,
-                                       nir_shader *nir,
-                                       const void *pCreateInfo,
-                                       struct pvr_device *const device);
+static void
+pvr_early_init_shader_data(pco_data *data,
+                           nir_shader *nir,
+                           const void *pCreateInfo,
+                           const VkPipelineShaderStageCreateInfo *stage_info,
+                           struct pvr_device *const device);
 
 static void
 pvr_preprocess_shader_data(pco_data *data,
@@ -512,7 +517,11 @@ static VkResult pvr_compute_pipeline_compile(
    if (result != VK_SUCCESS)
       goto err_free_build_context;
 
-   pvr_early_init_shader_data(&shader_data, nir, pCreateInfo, device);
+   pvr_early_init_shader_data(&shader_data,
+                              nir,
+                              pCreateInfo,
+                              &pCreateInfo->stage,
+                              device);
    pco_preprocess_nir(pco_ctx, nir, &shader_data);
    pvr_preprocess_shader_data(&shader_data,
                               nir,
@@ -2236,15 +2245,25 @@ static void pvr_postprocess_shader_data(pco_data *data,
    /* TODO: common things, like large constants being put into shareds. */
 }
 
-static void pvr_early_init_shader_data(pco_data *data,
-                                       nir_shader *nir,
-                                       const void *pCreateInfo,
-                                       struct pvr_device *const device)
+static void
+pvr_early_init_shader_data(pco_data *data,
+                           nir_shader *nir,
+                           const void *pCreateInfo,
+                           const VkPipelineShaderStageCreateInfo *stage_info,
+                           struct pvr_device *const device)
 {
    const VkGraphicsPipelineCreateInfo *pGraphicsCreateInfo = pCreateInfo;
+   const VkBaseInStructure *base_info = pCreateInfo;
+   struct vk_pipeline_robustness_state rs;
+
+   vk_pipeline_robustness_state_fill(&device->vk.robustness_state,
+                                     &rs,
+                                     base_info->pNext,
+                                     stage_info->pNext);
 
    data->common.robust_buffer_access =
-      device->vk.enabled_features.robustBufferAccess;
+      rs.uniform_buffers != VK_PIPELINE_ROBUSTNESS_BUFFER_BEHAVIOR_DISABLED_EXT ||
+      rs.storage_buffers != VK_PIPELINE_ROBUSTNESS_BUFFER_BEHAVIOR_DISABLED_EXT;
 
    data->common.null_descriptor = device->vk.enabled_features.nullDescriptor;
 
@@ -2621,6 +2640,7 @@ pvr_graphics_pipeline_compile(struct pvr_device *const device,
       pvr_early_init_shader_data(&shader_data[stage],
                                  nir_shaders[stage],
                                  pCreateInfo,
+                                 &pCreateInfo->pStages[stage_index],
                                  device);
       pco_preprocess_nir(pco_ctx, nir_shaders[stage], &shader_data[stage]);
    }
@@ -2800,12 +2820,22 @@ pvr_graphics_pipeline_compile(struct pvr_device *const device,
          goto err_free_pipeline_xfb_state;
    }
 
+   struct vk_pipeline_robustness_state vs_rs;
+   vk_pipeline_robustness_state_fill(
+      &device->vk.robustness_state,
+      &vs_rs,
+      pCreateInfo->pNext,
+      pCreateInfo->pStages[gfx_pipeline->stage_indices[MESA_SHADER_VERTEX]]
+         .pNext);
+
    result = pvr_pds_vertex_attrib_programs_create_and_upload(
       device,
       allocator,
       &gfx_pipeline->vs_data,
       vtx_dma_descriptions,
       vtx_dma_count,
+      vs_rs.vertex_inputs !=
+         VK_PIPELINE_ROBUSTNESS_BUFFER_BEHAVIOR_DISABLED_EXT,
       &vertex_state->pds_attrib_programs);
    if (result != VK_SUCCESS)
       goto err_free_fragment_bo;
