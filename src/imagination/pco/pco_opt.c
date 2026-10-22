@@ -545,12 +545,80 @@ static inline bool pco_opt_prop_hw_comps(pco_shader *shader)
  * \param[in,out] shader PCO shader.
  * \return True if the pass made progress.
  */
+static inline bool pco_opt_fold_sat(pco_shader *shader)
+{
+   bool progress = false;
+
+   pco_foreach_func_in_shader (func, shader) {
+      pco_instr **writes =
+         rzalloc_array_size(NULL, sizeof(*writes), func->next_ssa);
+      unsigned *num_uses =
+         rzalloc_array_size(writes, sizeof(*num_uses), func->next_ssa);
+
+      pco_foreach_instr_in_func (instr, func) {
+         pco_foreach_instr_dest_ssa (pdest, instr) {
+            writes[pdest->val] = instr;
+         }
+
+         pco_foreach_instr_src_ssa (psrc, instr) {
+            ++num_uses[psrc->val];
+         }
+      }
+
+      pco_foreach_instr_in_func_safe (instr, func) {
+         if (instr->op != PCO_OP_FADD || !pco_instr_get_sat(instr))
+            continue;
+
+         pco_ref src = instr->src[0];
+         if (!pco_ref_is_ssa(src) || pco_ref_has_mods_set(src) ||
+             num_uses[src.val] != 1 ||
+             !pco_refs_are_equal(instr->src[1], pco_zero, true)) {
+            continue;
+         }
+
+         if (!pco_ref_is_ssa(instr->dest[0]) ||
+             pco_ref_has_mods_set(instr->dest[0])) {
+            continue;
+         }
+
+         pco_instr *def = writes[src.val];
+         if (!def || def->num_dests != 1)
+            continue;
+
+         if (def->op != PCO_OP_FADD && def->op != PCO_OP_FMUL &&
+             def->op != PCO_OP_FMAD) {
+            continue;
+         }
+
+         if (pco_ref_has_mods_set(def->dest[0]) ||
+             pco_ref_get_bits(def->dest[0]) !=
+                pco_ref_get_bits(instr->dest[0]) ||
+             pco_ref_get_chans(def->dest[0]) !=
+                pco_ref_get_chans(instr->dest[0])) {
+            continue;
+         }
+
+         def->dest[0] = instr->dest[0];
+         writes[instr->dest[0].val] = def;
+         pco_instr_set_sat(def, true);
+         pco_instr_delete(instr);
+
+         progress = true;
+      }
+
+      ralloc_free(writes);
+   }
+
+   return progress;
+}
+
 bool pco_opt(pco_shader *shader)
 {
    bool progress = false;
    struct pco_opt_ctx ctx = { .mem_ctx = ralloc_context(NULL) };
 
    PCO_PASS(progress, shader, pco_opt_prep_mods, &ctx);
+   PCO_PASS(progress, shader, pco_opt_fold_sat);
    PCO_PASS(progress, shader, pco_opt_back_prop);
    PCO_PASS(progress, shader, pco_opt_fwd_prop);
    /* TODO: Track whether there are any comp instructions referencing hw
