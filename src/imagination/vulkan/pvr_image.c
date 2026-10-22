@@ -474,7 +474,7 @@ VkResult pvr_BindImageMemory2(VkDevice _device,
       }
 #endif
 
-#if defined(PVR_USE_WSI_PLATFORM)
+#if defined(PVR_USE_WSI_PLATFORM) && !DETECT_OS_ANDROID
       const VkBindImageMemorySwapchainInfoKHR *swapchain_info =
          vk_find_struct_const(pBindInfos[i].pNext,
                               BIND_IMAGE_MEMORY_SWAPCHAIN_INFO_KHR);
