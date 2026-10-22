@@ -16,6 +16,7 @@
 #include "util/bitset.h"
 #include "util/macros.h"
 #include "util/ralloc.h"
+#include "util/u_debug.h"
 #include "util/u_dynarray.h"
 
 #include <assert.h>
@@ -263,7 +264,12 @@ static inline bool try_back_prop_instr(struct pco_use *uses, pco_instr *instr)
 
    if (pco_ref_is_reg(*pdest_from) &&
        pco_ref_get_reg_class(*pdest_from) == PCO_REG_CLASS_PIXOUT) {
-      return false;
+      if (!debug_get_bool_option("PCO_JT_PIXOUT_PROP", true))
+         return false;
+
+      if (instr->op != PCO_OP_PCK && instr->op != PCO_OP_FADD &&
+          instr->op != PCO_OP_FMUL && instr->op != PCO_OP_FMAD)
+         return false;
 
       bool has_isp_fb = false;
 
@@ -401,6 +407,33 @@ static inline bool can_fwd_prop_src(const pco_instr *to_instr,
  * \param[in] instr Instruction to try and forward-propagate.
  * \return True if forward-propagation was successful.
  */
+static inline bool jt_pixout_fwd_ok(pco_instr *from_instr, pco_instr *to_instr)
+{
+   if (!debug_get_bool_option("PCO_JT_PIXOUT_PROP", true))
+      return false;
+
+   if (to_instr->op != PCO_OP_UNPCK ||
+       from_instr->parent_block != to_instr->parent_block)
+      return false;
+
+   for (pco_instr *i = pco_next_instr(from_instr); i && i != to_instr;
+        i = pco_next_instr(i)) {
+      if (!i || i->parent_block != to_instr->parent_block)
+         return false;
+
+      if (i->op == PCO_OP_ALPHAF || i->op == PCO_OP_DEPTHF)
+         return false;
+
+      pco_foreach_instr_dest (pdest, i) {
+         if (pco_ref_is_reg(*pdest) &&
+             pco_ref_get_reg_class(*pdest) == PCO_REG_CLASS_PIXOUT)
+            return false;
+      }
+   }
+
+   return true;
+}
+
 static inline bool try_fwd_prop_instr(pco_instr **writes, pco_instr *instr)
 {
    bool progress = false;
@@ -411,7 +444,15 @@ static inline bool try_fwd_prop_instr(pco_instr **writes, pco_instr *instr)
       if (!parent_instr || parent_instr->op != PCO_OP_MOV)
          continue;
 
-      if (!can_fwd_prop_src(instr, psrc, &parent_instr->src[0]))
+      if (!can_fwd_prop_src(instr, psrc, &parent_instr->src[0]) &&
+          !(pco_ref_is_reg(parent_instr->src[0]) &&
+            pco_ref_get_reg_class(parent_instr->src[0]) ==
+               PCO_REG_CLASS_PIXOUT &&
+            !pco_ref_has_mods_set(parent_instr->src[0]) &&
+            pco_ref_get_bits(parent_instr->src[0]) == pco_ref_get_bits(*psrc) &&
+            pco_ref_get_chans(parent_instr->src[0]) ==
+               pco_ref_get_chans(*psrc) &&
+            jt_pixout_fwd_ok(parent_instr, instr)))
          continue;
 
       /* Propagate the source. */
