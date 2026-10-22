@@ -5446,6 +5446,98 @@ static VkResult pvr_reroute_to_clip(struct pvr_transfer_ctx *ctx,
    return vk_error(ctx->device, VK_ERROR_FORMAT_NOT_SUPPORTED);
 }
 
+static bool pvr_jt_tq_split(const struct pvr_device_info *dev_info)
+{
+   static int v = -1;
+
+   if (v < 0) {
+      const char *e = getenv("PVR_JT_TQ_SPLIT");
+      v = e ? atoi(e) : 1;
+   }
+   return v && PVR_HAS_FEATURE(dev_info, simple_internal_parameter_format) &&
+          !PVR_HAS_FEATURE(dev_info, simple_internal_parameter_format_v2);
+}
+
+static bool pvr_jt_tq_dshift(void)
+{
+   static int v = -1;
+
+   if (v < 0) {
+      const char *e = getenv("PVR_JT_TQ_DSHIFT");
+      v = e ? atoi(e) : 1;
+   }
+   return v;
+}
+
+static bool pvr_rect_intersect(const VkRect2D *a, const VkRect2D *b, VkRect2D *out)
+{
+   const int32_t x0 = MAX2(a->offset.x, b->offset.x);
+   const int32_t y0 = MAX2(a->offset.y, b->offset.y);
+   const int32_t x1 = MIN2(a->offset.x + (int32_t)a->extent.width,
+                           b->offset.x + (int32_t)b->extent.width);
+   const int32_t y1 = MIN2(a->offset.y + (int32_t)a->extent.height,
+                           b->offset.y + (int32_t)b->extent.height);
+
+   if (x1 <= x0 || y1 <= y0)
+      return false;
+
+   *out = (VkRect2D){ { x0, y0 }, { x1 - x0, y1 - y0 } };
+   return true;
+}
+
+static void
+pvr_split_custom_mapping(struct pvr_transfer_custom_mapping *custom_mapping)
+{
+   struct pvr_transfer_custom_mapping split = *custom_mapping;
+
+   split.pass_count = 0U;
+
+   for (uint32_t i = 0U; i < custom_mapping->pass_count; i++) {
+      const struct pvr_transfer_pass *pass = &custom_mapping->passes[i];
+
+      if (pass->source_count != 1U || pass->sources[0].mapping_count <= 1U) {
+         assert(split.pass_count < PVR_TRANSFER_MAX_PASSES);
+         split.passes[split.pass_count++] = *pass;
+         continue;
+      }
+
+      for (uint32_t j = 0U; j < pass->sources[0].mapping_count; j++) {
+         const struct pvr_rect_mapping *mapping = &pass->sources[0].mappings[j];
+         struct pvr_transfer_pass *new_pass;
+
+         assert(split.pass_count < PVR_TRANSFER_MAX_PASSES);
+         new_pass = &split.passes[split.pass_count];
+         *new_pass = *pass;
+         new_pass->sources[0].mapping_count = 1U;
+         new_pass->sources[0].mappings[0U] = *mapping;
+         new_pass->clip_rects_count = 0U;
+
+         for (uint32_t k = 0U; k < pass->clip_rects_count; k++) {
+            if (pvr_rect_intersect(&pass->clip_rects[k],
+                                   &mapping->dst_rect,
+                                   &new_pass->clip_rects[new_pass->clip_rects_count])) {
+               new_pass->clip_rects_count++;
+            }
+         }
+
+         if (new_pass->clip_rects_count > 0U)
+            split.pass_count++;
+      }
+   }
+
+   if (split.double_stride && pvr_jt_tq_dshift()) {
+      for (uint32_t i = 0U; i < split.pass_count; i++) {
+         struct pvr_rect_mapping *mapping = &split.passes[i].sources[0].mappings[0U];
+
+         if (split.passes[i].source_count == 1U &&
+             mapping->src_rect.extent.height == 2U * mapping->dst_rect.extent.height)
+            mapping->src_rect.offset.y -= 1;
+      }
+   }
+
+   *custom_mapping = split;
+}
+
 static VkResult pvr_3d_copy_blit(struct pvr_transfer_ctx *ctx,
                                  struct pvr_transfer_cmd *transfer_cmd,
                                  struct pvr_transfer_prep_data *prep_data,
@@ -5523,6 +5615,9 @@ static VkResult pvr_3d_copy_blit(struct pvr_transfer_ctx *ctx,
    if (pass_idx == 0U) {
       pvr_get_custom_mapping(dev_info, active_cmd, 3U, &state->custom_mapping);
 
+      if (pvr_jt_tq_split(dev_info))
+         pvr_split_custom_mapping(&state->custom_mapping);
+
       if (state->custom_mapping.texel_extend_src > 1U)
          state->custom_mapping.texel_extend_dst = 1U;
    }
@@ -5539,7 +5634,7 @@ static VkResult pvr_3d_copy_blit(struct pvr_transfer_ctx *ctx,
 
       pvr_modify_command(&state->custom_mapping, pass_idx, active_cmd);
 
-      if (state->custom_mapping.double_stride ||
+      if ((state->custom_mapping.double_stride && !pvr_jt_tq_split(dev_info)) ||
           pass->sources[0].mapping_count > 1U || pass->source_count > 1U) {
          result =
             pvr_3d_clip_blit(ctx, active_cmd, prep_data, pass_idx, finished_out);
