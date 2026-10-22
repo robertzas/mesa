@@ -526,6 +526,7 @@ static bool lower_tex(nir_builder *b, nir_tex_instr *tex, void *cb_data)
    bool is_cube_array = tex->sampler_dim == GLSL_SAMPLER_DIM_CUBE &&
                         tex->is_array;
    bool is_2d_view_of_3d = false;
+   bool index_lookup = false;
 
    /* Special case, override buffers to be 2D. */
    if ((tex->op == nir_texop_txf || tex->op == nir_texop_txf_ms) &&
@@ -538,6 +539,8 @@ static bool lower_tex(nir_builder *b, nir_tex_instr *tex, void *cb_data)
          nir_vec2(b,
                   nir_umod_imm(b, tex_srcs[nir_tex_src_coord], 8192),
                   nir_udiv_imm(b, tex_srcs[nir_tex_src_coord], 8192));
+
+      index_lookup = !PVR_HAS_FEATURE(dev_info, tpu_extended_integer_lookup);
    } else if (data->common.image_2d_view_of_3d && tex->op != nir_texop_lod &&
               tex->sampler_dim == GLSL_SAMPLER_DIM_2D && !tex->is_array) {
       tex->sampler_dim = GLSL_SAMPLER_DIM_3D;
@@ -623,10 +626,11 @@ static bool lower_tex(nir_builder *b, nir_tex_instr *tex, void *cb_data)
                   &float_array_index,
                   &int_array_index);
 
-   bool use_int_coords = !tex_src_is_float(tex, nir_tex_src_coord) &&
-                         hw_int_support;
+   bool use_int_coords = (!tex_src_is_float(tex, nir_tex_src_coord) &&
+                          hw_int_support) ||
+                         index_lookup;
 
-   params.int_mode = use_int_coords,
+   params.int_mode = use_int_coords && !index_lookup,
 
    assert(BITSET_TEST(tex_src_set, nir_tex_src_coord));
    if (BITSET_TEST(tex_src_set, nir_tex_src_coord)) {
@@ -1462,6 +1466,9 @@ lower_image(nir_builder *b, nir_intrinsic_instr *intr, void *cb_data)
       coords = nir_vector_insert_imm(b, coords, z_slice, 2);
    }
 
+   bool index_lookup =
+      !ia && !PVR_HAS_FEATURE(dev_info, tpu_extended_integer_lookup);
+
    nir_def *float_coords;
    nir_def *int_coords;
    nir_def *float_array_index;
@@ -1483,8 +1490,8 @@ lower_image(nir_builder *b, nir_intrinsic_instr *intr, void *cb_data)
 
       .sampler_dim = image_dim,
 
-      .nncoords = !hw_int_support,
-      .coords = hw_int_support ? int_coords : float_coords,
+      .nncoords = !hw_int_support && !index_lookup,
+      .coords = hw_int_support || index_lookup ? int_coords : float_coords,
 
       .ms_index = sample_index,
 
