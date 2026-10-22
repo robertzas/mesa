@@ -5495,33 +5495,40 @@ pvr_split_custom_mapping(struct pvr_transfer_custom_mapping *custom_mapping)
    for (uint32_t i = 0U; i < custom_mapping->pass_count; i++) {
       const struct pvr_transfer_pass *pass = &custom_mapping->passes[i];
 
-      if (pass->source_count != 1U || pass->sources[0].mapping_count <= 1U) {
-         assert(split.pass_count < PVR_TRANSFER_MAX_PASSES);
+      if (pass->source_count == 0U ||
+          (pass->source_count == 1U && pass->sources[0].mapping_count <= 1U)) {
+         if (split.pass_count == PVR_TRANSFER_MAX_PASSES)
+            return;
          split.passes[split.pass_count++] = *pass;
          continue;
       }
 
-      for (uint32_t j = 0U; j < pass->sources[0].mapping_count; j++) {
-         const struct pvr_rect_mapping *mapping = &pass->sources[0].mappings[j];
-         struct pvr_transfer_pass *new_pass;
+      for (uint32_t s = 0U; s < pass->source_count; s++) {
+         for (uint32_t j = 0U; j < pass->sources[s].mapping_count; j++) {
+            const struct pvr_rect_mapping *mapping = &pass->sources[s].mappings[j];
+            struct pvr_transfer_pass *new_pass;
 
-         assert(split.pass_count < PVR_TRANSFER_MAX_PASSES);
-         new_pass = &split.passes[split.pass_count];
-         *new_pass = *pass;
-         new_pass->sources[0].mapping_count = 1U;
-         new_pass->sources[0].mappings[0U] = *mapping;
-         new_pass->clip_rects_count = 0U;
+            if (split.pass_count == PVR_TRANSFER_MAX_PASSES)
+               return;
+            new_pass = &split.passes[split.pass_count];
+            *new_pass = *pass;
+            new_pass->source_count = 1U;
+            new_pass->sources[0] = pass->sources[s];
+            new_pass->sources[0].mapping_count = 1U;
+            new_pass->sources[0].mappings[0U] = *mapping;
+            new_pass->clip_rects_count = 0U;
 
-         for (uint32_t k = 0U; k < pass->clip_rects_count; k++) {
-            if (pvr_rect_intersect(&pass->clip_rects[k],
-                                   &mapping->dst_rect,
-                                   &new_pass->clip_rects[new_pass->clip_rects_count])) {
-               new_pass->clip_rects_count++;
+            for (uint32_t k = 0U; k < pass->clip_rects_count; k++) {
+               if (pvr_rect_intersect(&pass->clip_rects[k],
+                                      &mapping->dst_rect,
+                                      &new_pass->clip_rects[new_pass->clip_rects_count])) {
+                  new_pass->clip_rects_count++;
+               }
             }
-         }
 
-         if (new_pass->clip_rects_count > 0U)
-            split.pass_count++;
+            if (new_pass->clip_rects_count > 0U)
+               split.pass_count++;
+         }
       }
    }
 
