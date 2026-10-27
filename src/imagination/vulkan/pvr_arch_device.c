@@ -743,6 +743,8 @@ VkResult PVR_PER_ARCH(create_device)(struct pvr_physical_device *pdevice,
 
    ws->ops->get_heaps_info(ws, &device->heaps);
 
+   pvr_bo_cache_init(&device->bo_cache);
+
    result = pvr_bo_store_create(device);
    if (result != VK_SUCCESS)
       goto err_vk_device_finish;
@@ -903,6 +905,7 @@ err_dec_device_count:
    pvr_bo_suballocator_fini(&device->suballoc_pds);
    pvr_bo_suballocator_fini(&device->suballoc_general);
 
+   pvr_bo_cache_finish(device);
    pvr_bo_store_destroy(device);
 
 err_vk_device_finish:
@@ -961,6 +964,7 @@ void PVR_PER_ARCH(destroy_device)(struct pvr_device *device,
    pvr_bo_suballocator_fini(&device->suballoc_transfer);
    pvr_bo_suballocator_fini(&device->suballoc_pds);
    pvr_bo_suballocator_fini(&device->suballoc_general);
+   pvr_bo_cache_finish(device);
    pvr_bo_store_destroy(device);
    pvr_winsys_destroy(device->ws);
    p_atomic_dec(&device->instance->active_device_count);

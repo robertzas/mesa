@@ -124,6 +124,7 @@ struct pvr_device {
    struct pvr_spm_scratch_buffer_store spm_scratch_buffer_store;
 
    struct pvr_bo_store *bo_store;
+   struct pvr_bo_cache bo_cache;
 
    struct pvr_bo *robustness_buffer;
 

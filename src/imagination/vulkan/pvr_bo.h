@@ -57,6 +57,8 @@ struct pvr_bo {
    struct pvr_winsys_bo *bo;
    struct pvr_winsys_vma *vma;
    uint32_t ref_count;
+   uint64_t alloc_size;
+   uint64_t alloc_flags;
 };
 
 struct pvr_suballocator {
@@ -116,6 +118,19 @@ struct pvr_suballoc_bo {
  * firmware processor.
  */
 #define PVR_BO_ALLOC_FLAG_PM_FW_PROTECT BITFIELD_BIT(3U)
+#define PVR_BO_ALLOC_FLAG_NO_ZERO BITFIELD_BIT(4U)
+
+#define PVR_BO_CACHE_BUCKETS 8U
+
+struct pvr_bo_cache {
+   simple_mtx_t mtx;
+   bool enabled;
+   uint64_t size;
+   struct list_head buckets[PVR_BO_CACHE_BUCKETS];
+};
+
+void pvr_bo_cache_init(struct pvr_bo_cache *cache);
+void pvr_bo_cache_finish(struct pvr_device *device);
 
 VkResult pvr_bo_alloc(struct pvr_device *device,
                       struct pvr_winsys_heap *heap,
