@@ -125,6 +125,7 @@ struct pvr_device {
 
    struct pvr_bo_store *bo_store;
    struct pvr_bo_cache bo_cache;
+   struct pvr_eot_cache eot_cache;
 
    struct pvr_bo *robustness_buffer;
 

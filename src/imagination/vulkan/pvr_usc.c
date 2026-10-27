@@ -26,7 +26,9 @@
 #include "pvr_pass.h"
 #include "pvr_sampler.h"
 #include "pvr_usc.h"
+#include "util/hash_table.h"
 #include "util/macros.h"
+#include "util/u_debug.h"
 
 #define PVR_MAX_SAMPLE_COUNT 8
 
@@ -191,6 +193,142 @@ pco_shader *pvr_usc_eot(pco_ctx *ctx,
       .fs.uses.olchk_skip = true,
    };
    return build_shader(ctx, b.shader, &data);
+}
+
+DEBUG_GET_ONCE_BOOL_OPTION(jt_eot_cache, "PVR_JT_EOT_CACHE", true)
+
+#define PVR_EOT_CACHE_MAX_ENTRIES 1024U
+
+struct pvr_eot_cache_key {
+   uint32_t emit_count;
+   uint32_t msaa_samples;
+   uint32_t num_output_regs;
+   uint32_t state_words[PVR_MAX_COLOR_ATTACHMENTS *
+                        ROGUE_NUM_PBESTATE_STATE_WORDS];
+   uint64_t tile_buffer_addrs[PVR_MAX_COLOR_ATTACHMENTS];
+};
+
+struct pvr_eot_cache_entry {
+   struct pvr_eot_cache_key key;
+   struct pvr_eot_binary bin;
+   uint8_t data[];
+};
+
+static uint32_t pvr_eot_cache_key_hash(const void *key)
+{
+   return _mesa_hash_data(key, sizeof(struct pvr_eot_cache_key));
+}
+
+static bool pvr_eot_cache_key_equal(const void *a, const void *b)
+{
+   return !memcmp(a, b, sizeof(struct pvr_eot_cache_key));
+}
+
+void pvr_eot_cache_init(struct pvr_eot_cache *cache)
+{
+   simple_mtx_init(&cache->mtx, mtx_plain);
+   cache->enabled = debug_get_option_jt_eot_cache();
+   cache->ht = NULL;
+}
+
+void pvr_eot_cache_finish(struct pvr_eot_cache *cache)
+{
+   if (cache->ht) {
+      hash_table_foreach (cache->ht, he)
+         free(he->data);
+
+      _mesa_hash_table_destroy(cache->ht, NULL);
+      cache->ht = NULL;
+   }
+
+   simple_mtx_destroy(&cache->mtx);
+}
+
+const struct pvr_eot_binary *
+pvr_usc_eot_cached(struct pvr_eot_cache *cache,
+                   pco_ctx *ctx,
+                   struct pvr_eot_props *props,
+                   const struct pvr_device_info *dev_info)
+{
+   struct pvr_eot_cache_entry *entry = NULL;
+   struct pvr_eot_cache_key key;
+   struct hash_entry *he;
+   bool full = false;
+   uint32_t hash;
+
+   if (!cache->enabled || props->shared_words ||
+       props->emit_count > PVR_MAX_COLOR_ATTACHMENTS) {
+      return NULL;
+   }
+
+   memset(&key, 0, sizeof(key));
+   key.emit_count = props->emit_count;
+   key.msaa_samples = props->msaa_samples;
+   key.num_output_regs = props->num_output_regs;
+   memcpy(key.state_words,
+          props->state_words,
+          props->emit_count * ROGUE_NUM_PBESTATE_STATE_WORDS *
+             sizeof(*key.state_words));
+   memcpy(key.tile_buffer_addrs,
+          props->tile_buffer_addrs,
+          sizeof(key.tile_buffer_addrs));
+   hash = pvr_eot_cache_key_hash(&key);
+
+   simple_mtx_lock(&cache->mtx);
+   if (cache->ht) {
+      he = _mesa_hash_table_search_pre_hashed(cache->ht, hash, &key);
+      if (he)
+         entry = he->data;
+      else
+         full = cache->ht->entries >= PVR_EOT_CACHE_MAX_ENTRIES;
+   }
+   simple_mtx_unlock(&cache->mtx);
+
+   if (entry)
+      return &entry->bin;
+
+   if (full)
+      return NULL;
+
+   pco_shader *eot = pvr_usc_eot(ctx, props, dev_info);
+   const unsigned size = pco_shader_binary_size(eot);
+
+   entry = malloc(sizeof(*entry) + size);
+   if (!entry) {
+      ralloc_free(eot);
+      return NULL;
+   }
+
+   entry->key = key;
+   entry->bin.temps = pco_shader_data(eot)->common.temps;
+   entry->bin.size = size;
+   entry->bin.data = entry->data;
+   memcpy(entry->data, pco_shader_binary_data(eot), size);
+   ralloc_free(eot);
+
+   simple_mtx_lock(&cache->mtx);
+   if (!cache->ht) {
+      cache->ht = _mesa_hash_table_create(NULL,
+                                          pvr_eot_cache_key_hash,
+                                          pvr_eot_cache_key_equal);
+   }
+
+   if (!cache->ht) {
+      simple_mtx_unlock(&cache->mtx);
+      free(entry);
+      return NULL;
+   }
+
+   he = _mesa_hash_table_search_pre_hashed(cache->ht, hash, &key);
+   if (he) {
+      free(entry);
+      entry = he->data;
+   } else {
+      _mesa_hash_table_insert_pre_hashed(cache->ht, hash, &entry->key, entry);
+   }
+   simple_mtx_unlock(&cache->mtx);
+
+   return &entry->bin;
 }
 
 /**

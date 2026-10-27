@@ -588,6 +588,7 @@ static VkResult pvr_sub_cmd_gfx_per_job_fragment_programs_create_and_upload(
    const struct pvr_device_tile_buffer_state *tile_buffer_state =
       &device->tile_buffer_state;
    struct pvr_suballoc_bo *usc_eot_program = NULL;
+   const struct pvr_eot_binary *eot_bin;
    struct pvr_eot_props props = {
       .emit_count = emit_count,
       .shared_words = false,
@@ -621,17 +622,32 @@ static VkResult pvr_sub_cmd_gfx_per_job_fragment_programs_create_and_upload(
          props.msaa_samples = 1;
    }
 
-   eot =
-      pvr_usc_eot(device->pdevice->pco_ctx, &props, &device->pdevice->dev_info);
-   usc_temp_count = pco_shader_data(eot)->common.temps;
+   eot_bin = pvr_usc_eot_cached(&device->eot_cache,
+                                device->pdevice->pco_ctx,
+                                &props,
+                                &device->pdevice->dev_info);
+   if (eot_bin) {
+      usc_temp_count = eot_bin->temps;
 
-   result = pvr_cmd_buffer_upload_usc(cmd_buffer,
-                                      pco_shader_binary_data(eot),
-                                      pco_shader_binary_size(eot),
-                                      4,
-                                      &usc_eot_program);
+      result = pvr_cmd_buffer_upload_usc(cmd_buffer,
+                                         eot_bin->data,
+                                         eot_bin->size,
+                                         4,
+                                         &usc_eot_program);
+   } else {
+      eot = pvr_usc_eot(device->pdevice->pco_ctx,
+                        &props,
+                        &device->pdevice->dev_info);
+      usc_temp_count = pco_shader_data(eot)->common.temps;
 
-   ralloc_free(eot);
+      result = pvr_cmd_buffer_upload_usc(cmd_buffer,
+                                         pco_shader_binary_data(eot),
+                                         pco_shader_binary_size(eot),
+                                         4,
+                                         &usc_eot_program);
+
+      ralloc_free(eot);
+   }
 
    if (result != VK_SUCCESS)
       return result;

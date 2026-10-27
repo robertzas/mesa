@@ -18,6 +18,7 @@
 #include "pco/pco.h"
 #include "pvr_common.h"
 #include "pvr_formats.h"
+#include "util/simple_mtx.h"
 
 struct pvr_load_op;
 
@@ -43,6 +44,28 @@ nir_shader *pvr_usc_fs_pfo_passthrough_nir (pco_ctx *ctx);
 pco_shader *pvr_usc_eot(pco_ctx *ctx,
                         struct pvr_eot_props *props,
                         const struct pvr_device_info *dev_info);
+
+struct hash_table;
+
+struct pvr_eot_cache {
+   simple_mtx_t mtx;
+   bool enabled;
+   struct hash_table *ht;
+};
+
+struct pvr_eot_binary {
+   unsigned temps;
+   unsigned size;
+   const void *data;
+};
+
+void pvr_eot_cache_init(struct pvr_eot_cache *cache);
+void pvr_eot_cache_finish(struct pvr_eot_cache *cache);
+const struct pvr_eot_binary *
+pvr_usc_eot_cached(struct pvr_eot_cache *cache,
+                   pco_ctx *ctx,
+                   struct pvr_eot_props *props,
+                   const struct pvr_device_info *dev_info);
 
 /* Transfer queue shader generation. */
 struct pvr_tq_props {};
