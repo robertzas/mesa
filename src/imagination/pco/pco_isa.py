@@ -1198,6 +1198,21 @@ pieces=[
    ('tst_elem', (1, '3:2')),
    ('rsvd1_tst', (1, '1')),
    ('tst_op_3', (1, '0')),
+
+   # f16sop
+   ('f16sop_b1', (1, '7:0')),
+   ('f16sop_b2', (2, '7:0')),
+   ('f16sop_b3', (3, '7:0')),
+   ('f16sop_b4', (4, '7:0')),
+   ('f16sop_b5', (5, '7:0')),
+   ('f16sop_b6', (6, '7:0')),
+   ('f16sop_b7', (7, '7:0')),
+   ('f16sop_b8', (8, '7:0')),
+   ('f16sop_b9', (9, '7:0')),
+   ('f16sop_b10', (10, '7:0')),
+   ('f16sop_b11', (11, '7:0')),
+   ('f16sop_b12', (12, '7:0')),
+   ('f16sop_b13', (13, '7:0')),
 ],
 fields=[
    ('main_op', (F_MAIN_OP, ['main_op'])),
@@ -1301,6 +1316,13 @@ fields=[
    ('tst_elem', (F_UINT2, ['tst_elem'])),
    ('rsvd1_tst', (F_UINT1, ['rsvd1_tst'], 0)),
    ('tst_op_4bit', (F_TST_OP, ['tst_op_3', 'tst_op_2_0'])),
+
+   # f16sop
+   ('f16sop_c0', (F_UINT32, ['f16sop_b4', 'f16sop_b3', 'f16sop_b2', 'f16sop_b1'])),
+   ('f16sop_c1', (F_UINT32, ['f16sop_b8', 'f16sop_b7', 'f16sop_b6', 'f16sop_b5'])),
+   ('f16sop_c2s', (F_UINT16, ['f16sop_b10', 'f16sop_b9'])),
+   ('f16sop_c2', (F_UINT32, ['f16sop_b12', 'f16sop_b11', 'f16sop_b10', 'f16sop_b9'])),
+   ('f16sop_c3', (F_UINT8, ['f16sop_b13'])),
 ])
 
 I_FADD = bit_struct(
@@ -1381,7 +1403,32 @@ field_mappings=[
 ])
 
 # F16SOP
-# TODO
+I_F16SOP = bit_struct(
+name='f16sop',
+bit_set=I_MAIN,
+field_mappings=[
+   ('main_op', 'main_op', 'sngl'),
+   ('ext0', 'ext0', 1),
+   ('sngl_op', 'sngl_op', 'f16sop'),
+
+   ('c0', 'f16sop_c0'),
+   ('c1', 'f16sop_c1'),
+   ('c2', 'f16sop_c2s'),
+])
+
+I_F16SOP_LONG = bit_struct(
+name='f16sop_long',
+bit_set=I_MAIN,
+field_mappings=[
+   ('main_op', 'main_op', 'sngl'),
+   ('ext0', 'ext0', 1),
+   ('sngl_op', 'sngl_op', 'f16sop'),
+
+   ('c0', 'f16sop_c0'),
+   ('c1', 'f16sop_c1'),
+   ('c2', 'f16sop_c2'),
+   ('c3', 'f16sop_c3'),
+])
 
 # GCMP
 I_GCMP = bit_struct(

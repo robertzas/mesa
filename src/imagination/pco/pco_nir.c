@@ -16,6 +16,7 @@
 #include "pco.h"
 #include "pco_internal.h"
 #include "pvr_limits.h"
+#include "util/u_debug.h"
 
 #include <stdio.h>
 
@@ -917,6 +918,45 @@ nir_remove_non_entrypoints_or_preamble(nir_shader *nir)
    }
 }
 
+static void jt_f16sop_rts(nir_shader *nir,
+                          pco_fs_data *fs,
+                          nir_lower_blend_options *opts)
+{
+   memset(fs->jt_f16sop, 0, sizeof(fs->jt_f16sop));
+
+   if (nir->info.internal || !fs->ms_trivial ||
+       fs->meta_present.color_write_enable || opts->logicop_enable ||
+       !debug_get_bool_option("PCO_JT_F16SOP", true))
+      return;
+
+   for (unsigned rt = 0; rt < ARRAY_SIZE(opts->rt); ++rt) {
+      nir_lower_blend_rt *r = &opts->rt[rt];
+      enum pipe_format format = fs->output_formats[FRAG_RESULT_DATA0 + rt];
+
+      if ((format != PIPE_FORMAT_R8G8B8A8_UNORM &&
+           format != PIPE_FORMAT_B8G8R8A8_UNORM) ||
+          r->advanced_blend || r->colormask != BITFIELD_MASK(4) ||
+          r->rgb.func != PIPE_BLEND_ADD || r->alpha.func != PIPE_BLEND_ADD ||
+          r->rgb.dst_factor != PIPE_BLENDFACTOR_INV_SRC_ALPHA ||
+          r->alpha.dst_factor != PIPE_BLENDFACTOR_INV_SRC_ALPHA ||
+          r->rgb.src_factor != r->alpha.src_factor)
+         continue;
+
+      if (r->rgb.src_factor == PIPE_BLENDFACTOR_ONE)
+         fs->jt_f16sop[rt] = 1;
+      else if (r->rgb.src_factor == PIPE_BLENDFACTOR_SRC_ALPHA)
+         fs->jt_f16sop[rt] = 2;
+      else
+         continue;
+
+      r->rgb = r->alpha = (nir_lower_blend_channel){
+         .func = PIPE_BLEND_ADD,
+         .src_factor = PIPE_BLENDFACTOR_ONE,
+         .dst_factor = PIPE_BLENDFACTOR_ZERO,
+      };
+   }
+}
+
 /**
  * \brief Lowers a NIR shader.
  *
@@ -1066,7 +1106,9 @@ void pco_lower_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
       if (!internal && !data->fs.ms_trivial)
          NIR_PASS(_, nir, pco_nir_lower_alpha_to_coverage);
 
-      NIR_PASS(_, nir, nir_lower_blend, &data->fs.blend_opts);
+      nir_lower_blend_options blend_opts = data->fs.blend_opts;
+      jt_f16sop_rts(nir, &data->fs, &blend_opts);
+      NIR_PASS(_, nir, nir_lower_blend, &blend_opts);
 
       nir_opt_peephole_select_options peep_opts = {
          .limit = 0,

@@ -204,7 +204,9 @@ enum pco_src_variant pco_igrp_src_variant(const pco_igrp *igrp,
 static inline
 enum pco_iss_variant pco_igrp_iss_variant(const pco_igrp *igrp)
 {
-   if (igrp->hdr.alutype == PCO_ALUTYPE_MAIN)
+   if (igrp->hdr.alutype == PCO_ALUTYPE_MAIN &&
+       !(igrp->instrs[PCO_OP_PHASE_0] &&
+         igrp->instrs[PCO_OP_PHASE_0]->op == PCO_OP_F16SOP))
       return PCO_ISS_ISS;
 
    return PCO_ISS_NONE;

@@ -903,6 +903,104 @@ static unsigned fetch_resource_base_reg_packed(const pco_common_data *common,
                                   is_inline_ubo);
 }
 
+static pco_instr *jt_f16sop(trans_ctx *tctx,
+                            const uint8_t *t,
+                            pco_ref d0,
+                            pco_ref d1,
+                            pco_ref s0,
+                            pco_ref s1,
+                            pco_ref s2,
+                            pco_ref s3,
+                            pco_ref s4)
+{
+   uint32_t c[4];
+   for (unsigned u = 0; u < ARRAY_SIZE(c); ++u) {
+      c[u] = t[4 * u] | (t[4 * u + 1] << 8) | (t[4 * u + 2] << 16) |
+             ((uint32_t)t[4 * u + 3] << 24);
+   }
+
+   return pco_f16sop(&tctx->b,
+                     d0,
+                     d1,
+                     s0,
+                     s1,
+                     s2,
+                     s3,
+                     s4,
+                     .f16sop_c0 = c[0],
+                     .f16sop_c1 = c[1],
+                     .f16sop_c2 = c[2],
+                     .f16sop_c3 = c[3]);
+}
+
+static pco_instr *trans_blend_srcover(trans_ctx *tctx,
+                                      nir_intrinsic_instr *intr,
+                                      pco_ref dest,
+                                      pco_ref *src)
+{
+   static const uint8_t tpl[][16] = {
+      { 0x92, 0x92, 0xaf, 0x80, 0xc0, 0x38, 0x79, 0x00, 0x00, 0x07 },
+      { 0x92, 0x92, 0xaf, 0x00, 0xc0, 0x3a, 0x2b, 0x00, 0x00, 0x07 },
+      { 0x23, 0x24, 0xaa, 0x80, 0xc0, 0x82, 0x92, 0x00, 0x00, 0x5a },
+      { 0x23, 0x22, 0xaa, 0x00, 0xc0, 0xa2, 0xb2, 0x00, 0x00, 0x1a },
+      { 0x99, 0x99, 0x0f, 0x06, 0x46, 0x38, 0x82, 0x00, 0x00, 0x09, 0x99,
+        0x99, 0x60 },
+      { 0x99, 0x99, 0xff, 0xd2, 0xc0, 0xbb, 0xbb, 0x00, 0x00, 0x00 },
+   };
+
+   bool straight = nir_intrinsic_flags(intr);
+   pco_func *func = tctx->func;
+   pco_ref r = src[0], g = src[1], bl = src[2], a = src[3], dst = src[4];
+   pco_ref t[5];
+   for (unsigned u = 0; u < ARRAY_SIZE(t); ++u)
+      t[u] = pco_ref_new_ssa32(func);
+
+   if (straight) {
+      jt_f16sop(tctx, tpl[2], t[0], t[1], dst, a, r, g, pco_ref_null());
+      jt_f16sop(tctx,
+                tpl[3],
+                t[2],
+                pco_ref_null(),
+                dst,
+                a,
+                bl,
+                pco_zero,
+                pco_ref_null());
+   } else {
+      jt_f16sop(tctx, tpl[0], t[0], t[1], dst, a, r, pco_zero, g);
+      jt_f16sop(tctx,
+                tpl[1],
+                t[2],
+                pco_ref_null(),
+                dst,
+                a,
+                bl,
+                pco_zero,
+                pco_ref_null());
+   }
+
+   pco_pck(&tctx->b, t[3], t[0], .pck_fmt = PCO_PCK_FMT_U8888, .scale = true);
+   jt_f16sop(tctx,
+             tpl[4],
+             t[4],
+             pco_ref_null(),
+             t[3],
+             t[1],
+             t[2],
+             pco_zero,
+             pco_ref_null());
+
+   return jt_f16sop(tctx,
+                    tpl[5],
+                    dest,
+                    pco_ref_null(),
+                    t[4],
+                    t[2],
+                    pco_ref_null(),
+                    pco_zero,
+                    pco_ref_null());
+}
+
 /**
  * \brief Translates a NIR fs load_output intrinsic into PCO.
  *
@@ -2977,6 +3075,10 @@ static pco_instr *trans_intr(trans_ctx *tctx, nir_intrinsic_instr *intr)
    case nir_intrinsic_smp_pco:
    case nir_intrinsic_smp_write_pco:
       instr = lower_smp(tctx, intr, &dest, src[0]);
+      break;
+
+   case nir_intrinsic_blend_srcover_pco:
+      instr = trans_blend_srcover(tctx, intr, dest, src);
       break;
 
    case nir_intrinsic_alphatst_pco:

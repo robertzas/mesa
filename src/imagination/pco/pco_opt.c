@@ -238,7 +238,9 @@ static inline void xfer_set_op_mods(pco_instr *to, const pco_instr *from)
 static inline bool try_back_prop_instr(struct pco_use *uses, pco_instr *instr)
 {
    pco_ref *pdest_to = &instr->dest[0];
-   if (instr->num_dests != 1 || !pco_ref_is_ssa(*pdest_to))
+   bool jt_f16sop =
+      instr->op == PCO_OP_F16SOP && pco_ref_is_null(instr->dest[1]);
+   if ((instr->num_dests != 1 && !jt_f16sop) || !pco_ref_is_ssa(*pdest_to))
       return false;
 
    struct pco_use *use = &uses[pdest_to->val];
@@ -268,7 +270,8 @@ static inline bool try_back_prop_instr(struct pco_use *uses, pco_instr *instr)
          return false;
 
       if (instr->op != PCO_OP_PCK && instr->op != PCO_OP_FADD &&
-          instr->op != PCO_OP_FMUL && instr->op != PCO_OP_FMAD)
+          instr->op != PCO_OP_FMUL && instr->op != PCO_OP_FMAD &&
+          instr->op != PCO_OP_F16SOP)
          return false;
 
       bool has_isp_fb = false;
@@ -412,7 +415,7 @@ static inline bool jt_pixout_fwd_ok(pco_instr *from_instr, pco_instr *to_instr)
    if (!debug_get_bool_option("PCO_JT_PIXOUT_PROP", true))
       return false;
 
-   if (to_instr->op != PCO_OP_UNPCK ||
+   if ((to_instr->op != PCO_OP_UNPCK && to_instr->op != PCO_OP_F16SOP) ||
        from_instr->parent_block != to_instr->parent_block)
       return false;
 

@@ -102,6 +102,7 @@ typedef struct _pco_fs_data {
    nir_lower_blend_options blend_opts;
    pco_range blend_consts;
    uint8_t blend_consts_needed;
+   uint8_t jt_f16sop[8];
 
    uint16_t rasterization_samples;
 

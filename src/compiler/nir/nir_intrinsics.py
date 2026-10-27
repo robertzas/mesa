@@ -3346,6 +3346,8 @@ intrinsic("smp_write_pco", src_comp=[16, 4, 4], indices=[SMP_FLAGS_PCO, RANGE, A
 # Performs an alpha test on the given parameters, returning float 0/1 depending on the comparison result.
 intrinsic("alphatst_pco", src_comp=[1, 1, 1], dest_comp=1, flags=[CAN_ELIMINATE, CAN_REORDER], bit_sizes=[32])
 
+intrinsic("blend_srcover_pco", src_comp=[1, 1, 1, 1, 1], dest_comp=1, indices=[FLAGS], flags=[CAN_ELIMINATE, CAN_REORDER], bit_sizes=[32])
+
 # Load the current instance's number/id within its slot.
 intrinsic("load_instance_num_pco", dest_comp=1, flags=[CAN_ELIMINATE, CAN_REORDER], bit_sizes=[32])
 

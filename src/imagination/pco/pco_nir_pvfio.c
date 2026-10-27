@@ -21,6 +21,7 @@
 #include "pco_builder.h"
 #include "pco_internal.h"
 #include "util/macros.h"
+#include "util/u_debug.h"
 #include "util/u_dynarray.h"
 
 #include <assert.h>
@@ -342,7 +343,36 @@ static bool lower_pfo_store(nir_builder *b,
    format = to_pbe_format(b, format, &input);
 
    nir_alu_type src_type = nir_intrinsic_src_type(intr);
-   nir_def *output = pack_to_format(b, input, src_type, format);
+   unsigned rt = location - FRAG_RESULT_DATA0;
+   nir_def *output;
+   if (rt < ARRAY_SIZE(state->fs->jt_f16sop) && state->fs->jt_f16sop[rt]) {
+      struct nir_io_semantics dst_sem = io_semantics;
+      dst_sem.fb_fetch_output = true;
+
+      nir_def *dst = nir_load_output(b,
+                                     1,
+                                     32,
+                                     offset->ssa,
+                                     .component = 0,
+                                     .dest_type = nir_type_invalid | 32,
+                                     .io_semantics = dst_sem);
+      util_dynarray_append(&state->loads, nir_def_as_intrinsic(dst));
+
+      input = nir_pad_vector(b, input, 4);
+      if (debug_get_bool_option("PCO_JT_F16SOP_SAT", true))
+         input = nir_fsat(b, input);
+
+      output = nir_blend_srcover_pco(b,
+                                     nir_channel(b, input, 0),
+                                     nir_channel(b, input, 1),
+                                     nir_channel(b, input, 2),
+                                     nir_channel(b, input, 3),
+                                     dst,
+                                     .flags = state->fs->jt_f16sop[rt] - 1);
+      b->shader->info.fs.uses_sample_shading = true;
+   } else {
+      output = pack_to_format(b, input, src_type, format);
+   }
 
    /* Emit and track the new store. */
    nir_intrinsic_instr *store =

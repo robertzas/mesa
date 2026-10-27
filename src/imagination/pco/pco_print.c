@@ -406,7 +406,7 @@ static void pco_print_instr_mods(pco_print_state *state,
             if (print_early)
                pco_printf(state, "%s%u ", mod_info->str, val);
             else
-               pco_printf(state, "%s%u", mod_info->str, val);
+               pco_printf(state, ".%s=0x%x", mod_info->str, val);
          }
          break;
 
