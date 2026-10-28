@@ -198,6 +198,49 @@ static inline bool xfer_op_mods(pco_instr *dest, pco_instr *src)
    return all_xfered;
 }
 
+DEBUG_GET_ONCE_BOOL_OPTION(jt_fadd_fmad, "PCO_JT_FADD_FMAD", true)
+
+static pco_instr *jt_fadd_to_fmad(pco_instr *instr)
+{
+   if (instr->op != PCO_OP_FADD || !debug_get_option_jt_fadd_fmad())
+      return instr;
+
+   const struct pco_op_info *info = &pco_op_info[PCO_OP_FADD];
+   const struct pco_op_info *finfo = &pco_op_info[PCO_OP_FMAD];
+
+   if (!info->src_intrn_map[0] || !info->src_intrn_map[1] ||
+       !finfo->src_intrn_map[0] || !finfo->src_intrn_map[2]) {
+      return instr;
+   }
+
+   enum pco_io io0 = PCO_IO_S0 + info->src_intrn_map[0] - 1;
+   enum pco_io io1 = PCO_IO_S0 + info->src_intrn_map[1] - 1;
+   enum pco_io fio0 = PCO_IO_S0 + finfo->src_intrn_map[0] - 1;
+   enum pco_io fio2 = PCO_IO_S0 + finfo->src_intrn_map[2] - 1;
+   pco_ref a = instr->src[0];
+   pco_ref b = instr->src[1];
+
+   if (ref_src_map_valid(b, io1, NULL) || !ref_src_map_valid(b, fio2, NULL) ||
+       !ref_src_map_valid(a, fio0, NULL) || a.flr) {
+      return instr;
+   }
+
+   pco_ref a_mods = a;
+   a_mods.abs = false;
+   if (debug_get_option_jt_commute() && ref_src_map_valid(a, io1, NULL) &&
+       ref_src_map_valid(b, io0, NULL) && !pco_ref_has_mods_set(a_mods)) {
+      return instr;
+   }
+
+   pco_builder bld =
+      pco_builder_create(instr->parent_func, pco_cursor_before_instr(instr));
+   pco_instr *fmad = pco_fmad(&bld, instr->dest[0], a, pco_fone, b);
+   xfer_op_mods(fmad, instr);
+   pco_instr_delete(instr);
+
+   return fmad;
+}
+
 /**
  * \brief Legalize fence pseudo instruction.
  *
@@ -1026,8 +1069,15 @@ bool pco_pre_ra_legalize(pco_shader *shader)
    pco_foreach_func_in_shader (func, shader) {
       pco_foreach_instr_in_func_safe (instr, func) {
          info = &pco_op_info[instr->op];
-         if (info->type != PCO_OP_TYPE_PSEUDO)
+         if (info->type != PCO_OP_TYPE_PSEUDO) {
+            pco_instr *new_instr = jt_fadd_to_fmad(instr);
+            if (new_instr != instr) {
+               instr = new_instr;
+               info = &pco_op_info[instr->op];
+               progress = true;
+            }
             progress |= try_legalize_src_mappings(instr, info);
+         }
          else
             progress |= legalize_pseudo(instr, true);
       }
