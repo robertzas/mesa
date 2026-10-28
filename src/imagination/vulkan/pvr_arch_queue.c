@@ -224,6 +224,9 @@ static void pvr_queue_finish(struct pvr_queue *queue)
          vk_sync_destroy(&queue->device->vk, queue->last_job_signal_sync[i]);
    }
 
+   if (queue->chain_sync)
+      vk_sync_destroy(&queue->device->vk, queue->chain_sync);
+
    pvr_arch_render_ctx_destroy(queue->gfx_ctx);
    pvr_arch_compute_ctx_destroy(queue->query_ctx);
    pvr_arch_compute_ctx_destroy(queue->compute_ctx);
@@ -257,6 +260,8 @@ static void pvr_update_job_syncs(struct pvr_device *device,
                       queue->next_job_wait_sync[submitted_job_type]);
       queue->next_job_wait_sync[submitted_job_type] = NULL;
    }
+
+   queue->chain_copy_mask &= ~BITFIELD_BIT(submitted_job_type);
 
    if (queue->last_job_signal_sync[submitted_job_type]) {
       vk_sync_destroy(&device->vk,
@@ -570,6 +575,7 @@ pvr_process_event_cmd_barrier(struct pvr_device *device,
          vk_sync_destroy(&device->vk, queue->next_job_wait_sync[stage]);
 
       queue->next_job_wait_sync[stage] = signal_sync;
+      queue->chain_copy_mask &= ~BITFIELD_BIT(stage);
    }
 
    return VK_SUCCESS;
@@ -742,6 +748,7 @@ pvr_process_event_cmd_wait(struct pvr_device *device,
          vk_sync_destroy(&device->vk, queue->next_job_wait_sync[stage]);
 
       queue->next_job_wait_sync[stage] = signal.sync;
+      queue->chain_copy_mask &= ~BITFIELD_BIT(stage);
    }
 
    STACK_ARRAY_FINISH(waits);
@@ -914,23 +921,33 @@ static VkResult pvr_process_cmd_buffer(struct pvr_device *device,
 }
 
 DEBUG_GET_ONCE_BOOL_OPTION(jt_submit_cpu_wait, "PVR_JT_SUBMIT_CPU_WAIT", false)
+DEBUG_GET_ONCE_BOOL_OPTION(jt_submit_lean, "PVR_JT_SUBMIT_LEAN", true)
 
-static VkResult pvr_chain_last_submits_syncs(struct pvr_queue *queue)
+static uint32_t pvr_queue_collect_waits(struct pvr_queue *queue,
+                                        uint32_t job_type_mask,
+                                        struct vk_sync_wait *waits)
 {
-   struct pvr_device *device = queue->device;
-   struct vk_sync *new_wait_syncs[PVR_JOB_TYPE_MAX] = { 0 };
-   struct vk_sync_wait waits[PVR_JOB_TYPE_MAX * 2];
-   struct vk_sync *all_sync;
+   const bool lean = debug_get_option_jt_submit_lean();
+   bool chain_copy_added = false;
    uint32_t wait_count = 0;
-   VkResult result;
 
    for (uint32_t i = 0; i < PVR_JOB_TYPE_MAX; i++) {
+      if (!(job_type_mask & BITFIELD_BIT(i)))
+         continue;
+
       if (queue->next_job_wait_sync[i]) {
-         waits[wait_count++] = (struct vk_sync_wait){
-            .sync = queue->next_job_wait_sync[i],
-            .stage_mask = ~(VkPipelineStageFlags2)0,
-            .wait_value = 0,
-         };
+         const bool is_copy =
+            lean && (queue->chain_copy_mask & BITFIELD_BIT(i));
+
+         if (!is_copy || !chain_copy_added) {
+            waits[wait_count++] = (struct vk_sync_wait){
+               .sync = queue->next_job_wait_sync[i],
+               .stage_mask = ~(VkPipelineStageFlags2)0,
+               .wait_value = 0,
+            };
+         }
+
+         chain_copy_added |= is_copy;
       }
 
       if (queue->last_job_signal_sync[i]) {
@@ -942,16 +959,38 @@ static VkResult pvr_chain_last_submits_syncs(struct pvr_queue *queue)
       }
    }
 
+   return wait_count;
+}
+
+static VkResult pvr_chain_last_submits_syncs(struct pvr_queue *queue)
+{
+   struct pvr_device *device = queue->device;
+   const bool lean = debug_get_option_jt_submit_lean();
+   struct vk_sync *new_wait_syncs[PVR_JOB_TYPE_MAX] = { 0 };
+   struct vk_sync_wait waits[PVR_JOB_TYPE_MAX * 2];
+   struct vk_sync *all_sync;
+   uint32_t wait_count;
+   VkResult result;
+
+   wait_count =
+      pvr_queue_collect_waits(queue, BITFIELD_MASK(PVR_JOB_TYPE_MAX), waits);
    if (!wait_count)
       return VK_SUCCESS;
 
-   result = vk_sync_create(&device->vk,
-                           &device->pdevice->ws->syncobj_type,
-                           0U,
-                           0UL,
-                           &all_sync);
-   if (result != VK_SUCCESS)
-      return result;
+   if (lean && queue->chain_sync) {
+      all_sync = queue->chain_sync;
+   } else {
+      result = vk_sync_create(&device->vk,
+                              &device->pdevice->ws->syncobj_type,
+                              0U,
+                              0UL,
+                              &all_sync);
+      if (result != VK_SUCCESS)
+         return result;
+
+      if (lean)
+         queue->chain_sync = all_sync;
+   }
 
    result = device->ws->ops->null_job_submit(
       device->ws,
@@ -966,13 +1005,21 @@ static VkResult pvr_chain_last_submits_syncs(struct pvr_queue *queue)
       goto out_destroy_all_sync;
 
    for (uint32_t i = 0; i < PVR_JOB_TYPE_MAX; i++) {
-      result = vk_sync_create(&device->vk,
-                              &device->pdevice->ws->syncobj_type,
-                              0U,
-                              0UL,
-                              &new_wait_syncs[i]);
-      if (result != VK_SUCCESS)
-         goto out_destroy_new_wait_syncs;
+      struct vk_sync *dst_sync;
+
+      if (lean && queue->next_job_wait_sync[i]) {
+         dst_sync = queue->next_job_wait_sync[i];
+      } else {
+         result = vk_sync_create(&device->vk,
+                                 &device->pdevice->ws->syncobj_type,
+                                 0U,
+                                 0UL,
+                                 &new_wait_syncs[i]);
+         if (result != VK_SUCCESS)
+            goto out_destroy_new_wait_syncs;
+
+         dst_sync = new_wait_syncs[i];
+      }
 
       result = device->ws->ops->null_job_submit(
          device->ws,
@@ -983,7 +1030,7 @@ static VkResult pvr_chain_last_submits_syncs(struct pvr_queue *queue)
          },
          1,
          &(struct vk_sync_signal){
-            .sync = new_wait_syncs[i],
+            .sync = dst_sync,
             .stage_mask = ~(VkPipelineStageFlags2)0,
             .signal_value = 0,
          });
@@ -992,13 +1039,19 @@ static VkResult pvr_chain_last_submits_syncs(struct pvr_queue *queue)
    }
 
    for (uint32_t i = 0; i < PVR_JOB_TYPE_MAX; i++) {
+      if (!new_wait_syncs[i])
+         continue;
+
       if (queue->next_job_wait_sync[i])
          vk_sync_destroy(&device->vk, queue->next_job_wait_sync[i]);
 
       queue->next_job_wait_sync[i] = new_wait_syncs[i];
    }
 
-   vk_sync_destroy(&device->vk, all_sync);
+   queue->chain_copy_mask = BITFIELD_MASK(PVR_JOB_TYPE_MAX);
+
+   if (!lean)
+      vk_sync_destroy(&device->vk, all_sync);
 
    return VK_SUCCESS;
 
@@ -1008,8 +1061,11 @@ out_destroy_new_wait_syncs:
          vk_sync_destroy(&device->vk, new_wait_syncs[i]);
    }
 
+   queue->chain_copy_mask = 0;
+
 out_destroy_all_sync:
-   vk_sync_destroy(&device->vk, all_sync);
+   if (!lean)
+      vk_sync_destroy(&device->vk, all_sync);
 
    return result;
 }
@@ -1059,57 +1115,52 @@ static VkResult pvr_clear_last_submits_syncs(struct pvr_queue *queue)
       }
    }
 
+   queue->chain_copy_mask = 0;
+
    return VK_SUCCESS;
 }
 
 static VkResult pvr_process_queue_signals(struct pvr_queue *queue,
                                           struct vk_sync_signal *signals,
-                                          uint32_t signal_count)
+                                          uint32_t signal_count,
+                                          const struct vk_sync_wait *extra_waits,
+                                          uint32_t extra_wait_count)
 {
-   struct vk_sync_wait signal_waits[PVR_JOB_TYPE_MAX * 2];
    struct pvr_device *device = queue->device;
-   VkResult result;
+   VkResult result = VK_SUCCESS;
+
+   STACK_ARRAY(struct vk_sync_wait,
+               signal_waits,
+               PVR_JOB_TYPE_MAX * 2 + extra_wait_count);
+   if (!signal_waits)
+      return vk_error(queue, VK_ERROR_OUT_OF_HOST_MEMORY);
 
    for (uint32_t signal_idx = 0; signal_idx < signal_count; signal_idx++) {
       struct vk_sync_signal *signal = &signals[signal_idx];
       const enum pvr_pipeline_stage_bits signal_stage_src =
          pvr_stage_mask_src(signal->stage_mask);
-      uint32_t wait_count = 0;
+      uint32_t wait_count;
 
-      for (uint32_t i = 0; i < PVR_JOB_TYPE_MAX; i++) {
-         /* Exception for query jobs since that's something internal,
-          * so the user provided syncs won't ever have it as a source stage.
-          */
-         if (!(signal_stage_src & BITFIELD_BIT(i)) && i != PVR_JOB_TYPE_QUERY)
-            continue;
+      wait_count = pvr_queue_collect_waits(
+         queue,
+         (signal_stage_src | BITFIELD_BIT(PVR_JOB_TYPE_QUERY)) &
+            BITFIELD_MASK(PVR_JOB_TYPE_MAX),
+         signal_waits);
 
-         if (queue->next_job_wait_sync[i]) {
-            signal_waits[wait_count++] = (struct vk_sync_wait){
-               .sync = queue->next_job_wait_sync[i],
-               .stage_mask = ~(VkPipelineStageFlags2)0,
-               .wait_value = 0,
-            };
-         }
-
-         if (!queue->last_job_signal_sync[i])
-            continue;
-
-         signal_waits[wait_count++] = (struct vk_sync_wait){
-            .sync = queue->last_job_signal_sync[i],
-            .stage_mask = ~(VkPipelineStageFlags2)0,
-            .wait_value = 0,
-         };
-      }
+      for (uint32_t i = 0; i < extra_wait_count; i++)
+         signal_waits[wait_count++] = extra_waits[i];
 
       result = device->ws->ops->null_job_submit(device->ws,
                                                 signal_waits,
                                                 wait_count,
                                                 signal);
       if (result != VK_SUCCESS)
-         return result;
+         break;
    }
 
-   return VK_SUCCESS;
+   STACK_ARRAY_FINISH(signal_waits);
+
+   return result;
 }
 
 static VkResult pvr_process_queue_waits(struct pvr_queue *queue,
@@ -1179,6 +1230,7 @@ static VkResult pvr_process_queue_waits(struct pvr_queue *queue,
          vk_sync_destroy(&device->vk, queue->next_job_wait_sync[i]);
 
       queue->next_job_wait_sync[i] = new_wait_sync;
+      queue->chain_copy_mask &= ~BITFIELD_BIT(i);
    }
 
    STACK_ARRAY_FINISH(stage_waits);
@@ -1197,6 +1249,16 @@ static VkResult pvr_driver_queue_submit(struct vk_queue *queue,
    struct pvr_queue *driver_queue = container_of(queue, struct pvr_queue, vk);
    struct pvr_device *device = driver_queue->device;
    VkResult result;
+
+   if (debug_get_option_jt_submit_lean() &&
+       !debug_get_option_jt_submit_cpu_wait() &&
+       !submit->command_buffer_count && submit->signal_count) {
+      return pvr_process_queue_signals(driver_queue,
+                                       submit->signals,
+                                       submit->signal_count,
+                                       submit->waits,
+                                       submit->wait_count);
+   }
 
    if (debug_get_option_jt_submit_cpu_wait())
       result = pvr_clear_last_submits_syncs(driver_queue);
@@ -1229,7 +1291,9 @@ static VkResult pvr_driver_queue_submit(struct vk_queue *queue,
 
    result = pvr_process_queue_signals(driver_queue,
                                       submit->signals,
-                                      submit->signal_count);
+                                      submit->signal_count,
+                                      NULL,
+                                      0);
    if (result != VK_SUCCESS)
       return result;
 
