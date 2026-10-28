@@ -78,6 +78,10 @@ struct pvr_suballocator {
    struct pvr_bo *bo_cached;
    /* Track from where to start the next sub-allocation */
    uint32_t next_offset;
+
+   bool jt_struct_cache;
+   uint32_t jt_free_count;
+   struct list_head jt_free_structs;
 };
 
 struct pvr_suballoc_bo {

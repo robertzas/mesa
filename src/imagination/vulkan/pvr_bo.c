@@ -625,8 +625,10 @@ void pvr_bo_suballocator_init(struct pvr_suballocator *allocator,
       .device = device,
       .default_size = default_size,
       .heap = heap,
+      .jt_struct_cache = debug_get_bool_option("PVR_JT_SUBALLOC_CACHE", true),
    };
 
+   list_inithead(&allocator->jt_free_structs);
    simple_mtx_init(&allocator->mtx, mtx_plain);
 }
 
@@ -641,6 +643,14 @@ void pvr_bo_suballocator_fini(struct pvr_suballocator *allocator)
 {
    pvr_bo_free(allocator->device, allocator->bo);
    pvr_bo_free(allocator->device, allocator->bo_cached);
+
+   list_for_each_entry_safe (struct pvr_suballoc_bo,
+                             suballoc_bo,
+                             &allocator->jt_free_structs,
+                             link) {
+      list_del(&suballoc_bo->link);
+      vk_free(&allocator->device->vk.alloc, suballoc_bo);
+   }
 
    simple_mtx_destroy(&allocator->mtx);
 }
@@ -679,13 +689,6 @@ VkResult pvr_bo_suballoc(struct pvr_suballocator *allocator,
    uint32_t alloc_size, aligned_size;
    VkResult result;
 
-   suballoc_bo = vk_alloc(&allocator->device->vk.alloc,
-                          sizeof(*suballoc_bo),
-                          8,
-                          VK_SYSTEM_ALLOCATION_SCOPE_OBJECT);
-   if (!suballoc_bo)
-      return vk_error(allocator->device, VK_ERROR_OUT_OF_HOST_MEMORY);
-
    /* This cache line value is used for all type of allocations (i.e. USC, PDS,
     * transfer and general), so always align them to at least the size of the
     * cache line.
@@ -695,6 +698,23 @@ VkResult pvr_bo_suballoc(struct pvr_suballocator *allocator,
    aligned_size = ALIGN_POT(size, align);
 
    simple_mtx_lock(&allocator->mtx);
+
+   if (!list_is_empty(&allocator->jt_free_structs)) {
+      suballoc_bo = list_first_entry(&allocator->jt_free_structs,
+                                     struct pvr_suballoc_bo,
+                                     link);
+      list_del(&suballoc_bo->link);
+      allocator->jt_free_count--;
+   } else {
+      suballoc_bo = vk_alloc(&allocator->device->vk.alloc,
+                             sizeof(*suballoc_bo),
+                             8,
+                             VK_SYSTEM_ALLOCATION_SCOPE_OBJECT);
+      if (!suballoc_bo) {
+         simple_mtx_unlock(&allocator->mtx);
+         return vk_error(allocator->device, VK_ERROR_OUT_OF_HOST_MEMORY);
+      }
+   }
 
    if (allocator->bo) {
       uint32_t aligned_offset = ALIGN_POT(allocator->next_offset, align);
@@ -779,18 +799,27 @@ void pvr_bo_suballoc_free(struct pvr_suballoc_bo *suballoc_bo)
    if (!suballoc_bo)
       return;
 
-   simple_mtx_lock(&suballoc_bo->allocator->mtx);
+   struct pvr_suballocator *allocator = suballoc_bo->allocator;
+
+   simple_mtx_lock(&allocator->mtx);
 
    if (p_atomic_read(&suballoc_bo->bo->ref_count) == 1 &&
-       !suballoc_bo->allocator->bo_cached) {
-      suballoc_bo->allocator->bo_cached = suballoc_bo->bo;
+       !allocator->bo_cached) {
+      allocator->bo_cached = suballoc_bo->bo;
    } else {
-      pvr_bo_free(suballoc_bo->allocator->device, suballoc_bo->bo);
+      pvr_bo_free(allocator->device, suballoc_bo->bo);
    }
 
-   simple_mtx_unlock(&suballoc_bo->allocator->mtx);
+   if (allocator->jt_struct_cache && allocator->jt_free_count < 4096) {
+      list_add(&suballoc_bo->link, &allocator->jt_free_structs);
+      allocator->jt_free_count++;
+      suballoc_bo = NULL;
+   }
 
-   vk_free(&suballoc_bo->allocator->device->vk.alloc, suballoc_bo);
+   simple_mtx_unlock(&allocator->mtx);
+
+   if (suballoc_bo)
+      vk_free(&allocator->device->vk.alloc, suballoc_bo);
 }
 
 /**
