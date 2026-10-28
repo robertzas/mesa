@@ -1264,6 +1264,83 @@ remat_load_const(nir_builder *b, nir_instr *instr, UNUSED void *cb_data)
  * \param[in,out] nir NIR shader.
  * \param[in,out] data Shader data.
  */
+void pco_jt_promote_ubos(nir_shader *nir, pco_data *data)
+{
+   pco_common_data *common = &data->common;
+   unsigned max_dwords = debug_get_num_option("PCO_JT_UBO_PROMOTE", 64);
+
+   if (!max_dwords || common->robust_buffer_access ||
+       nir->info.stage == MESA_SHADER_COMPUTE)
+      return;
+
+   nir_foreach_function_impl (impl, nir) {
+      nir_foreach_block (block, impl) {
+         nir_foreach_instr (instr, block) {
+            if (instr->type != nir_instr_type_intrinsic)
+               continue;
+
+            nir_intrinsic_instr *intr = nir_instr_as_intrinsic(instr);
+            if (intr->intrinsic != nir_intrinsic_load_ubo)
+               continue;
+
+            nir_scalar scalar = nir_scalar_resolved(intr->src[0].ssa, 0);
+            if (!nir_scalar_is_const(scalar))
+               continue;
+
+            unsigned desc_set;
+            unsigned binding;
+            pco_unpack_desc(nir_scalar_as_uint(scalar), &desc_set, &binding);
+
+            pco_descriptor_set_data *set_data = &common->desc_sets[desc_set];
+            if (!set_data->bindings || binding >= set_data->binding_count)
+               continue;
+
+            pco_binding_data *binding_data = &set_data->bindings[binding];
+            if (!binding_data->jt_ubo_ok)
+               continue;
+
+            if (!nir_src_is_const(intr->src[0]) ||
+                nir_src_comp_as_uint(intr->src[0], 1) ||
+                !nir_src_is_const(intr->src[1]) || intr->def.bit_size != 32 ||
+                (nir_src_as_uint(intr->src[1]) & 3)) {
+               binding_data->jt_ubo_ok = false;
+               binding_data->jt_ubo.count = 0;
+               continue;
+            }
+
+            unsigned end = nir_src_as_uint(intr->src[1]) / 4 +
+                           intr->def.num_components;
+            binding_data->jt_ubo.count = MAX2(binding_data->jt_ubo.count, end);
+         }
+      }
+   }
+
+   unsigned total = 0;
+   unsigned buffers = 0;
+   for (unsigned desc_set = 0; desc_set < ARRAY_SIZE(common->desc_sets);
+        ++desc_set) {
+      pco_descriptor_set_data *set_data = &common->desc_sets[desc_set];
+
+      for (unsigned binding = 0; binding < set_data->binding_count; ++binding) {
+         pco_range *jt_ubo = &set_data->bindings[binding].jt_ubo;
+
+         if (!jt_ubo->count)
+            continue;
+
+         if (buffers >= 4 || total + jt_ubo->count > max_dwords ||
+             jt_ubo->count > 1024) {
+            jt_ubo->count = 0;
+            continue;
+         }
+
+         jt_ubo->start = common->shareds;
+         common->shareds += jt_ubo->count;
+         total += jt_ubo->count;
+         ++buffers;
+      }
+   }
+}
+
 void pco_postprocess_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
 {
    bool internal = nir->info.internal;

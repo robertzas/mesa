@@ -5808,6 +5808,54 @@ static VkResult pvr_setup_descriptor_mappings(
          args.buffer[buffer].count = desc_set_dynamic_range->count;
          buffer++;
       }
+
+      for (unsigned binding = 0; binding < desc_set_data->binding_count;
+           ++binding) {
+         const pco_range *jt_ubo = &desc_set_data->bindings[binding].jt_ubo;
+         static const uint32_t zeros[1024];
+
+         if (!jt_ubo->count)
+            continue;
+
+         const struct pvr_descriptor_set *descriptor_set =
+            desc_state->sets[desc_set];
+         const struct pvr_descriptor_set_layout_binding *layout_binding =
+            &descriptor_set->layout->bindings[binding];
+         const struct pvr_buffer_descriptor *buffer_desc =
+            layout_binding->dynamic_buffer_idx != ~0
+               ? &descriptor_set
+                     ->dynamic_buffers[layout_binding->dynamic_buffer_idx]
+               : (const struct pvr_buffer_descriptor
+                     *)((const uint8_t *)descriptor_set->mapping +
+                        layout_binding->offset);
+         struct pvr_buffer_descriptor desc;
+         memcpy(&desc, buffer_desc, sizeof(desc));
+
+         uint64_t addr = desc.addr + desc.offset;
+         uint32_t count = desc.addr ? MIN2(jt_ubo->count, desc.size / 4) : 0;
+
+         if (!count) {
+            struct pvr_suballoc_bo *zeros_bo;
+
+            assert(jt_ubo->count <= ARRAY_SIZE(zeros));
+            result = pvr_arch_cmd_buffer_upload_general(
+               cmd_buffer,
+               zeros,
+               jt_ubo->count * sizeof(uint32_t),
+               &zeros_bo);
+            if (result != VK_SUCCESS)
+               return result;
+
+            addr = zeros_bo->dev_addr.addr;
+            count = jt_ubo->count;
+         }
+
+         assert(buffer < PDSC_DESCRIPTOR_PROGRAM_MAX_BUFFERS);
+         args.buffer[buffer].addr = addr;
+         args.buffer[buffer].start = jt_ubo->start;
+         args.buffer[buffer].count = count;
+         buffer++;
+      }
    }
 
    if (data->common.push_consts.range.count) {

@@ -1386,6 +1386,39 @@ static pco_instr *trans_load_buffer(trans_ctx *tctx,
       elem = nir_src_comp_as_uint(intr->src[0], 1);
    }
 
+   if (intr->intrinsic == nir_intrinsic_load_ubo && !is_dynidx && !elem &&
+       nir_src_is_const(intr->src[1])) {
+      unsigned desc_set;
+      unsigned binding;
+      pco_unpack_desc(packed_desc, &desc_set, &binding);
+
+      const pco_descriptor_set_data *set_data = &common->desc_sets[desc_set];
+      if (set_data->bindings && binding < set_data->binding_count) {
+         const pco_range *jt_ubo = &set_data->bindings[binding].jt_ubo;
+         unsigned offset = nir_src_as_uint(intr->src[1]);
+
+         if (jt_ubo->count && !(offset & 3) &&
+             offset / 4 + chans <= jt_ubo->count) {
+            if (chans <= 4) {
+               pco_ref src = pco_ref_hwreg_vec(jt_ubo->start + offset / 4,
+                                               PCO_REG_CLASS_SHARED,
+                                               chans);
+               return pco_mbyp(&tctx->b, dest, src, .rpt = chans);
+            }
+
+            pco_ref comps[NIR_MAX_VEC_COMPONENTS];
+            for (unsigned c = 0; c < chans; ++c) {
+               comps[c] = pco_ref_new_ssa32(tctx->func);
+               pco_mbyp(&tctx->b,
+                        comps[c],
+                        pco_ref_hwreg(jt_ubo->start + offset / 4 + c,
+                                      PCO_REG_CLASS_SHARED));
+            }
+            return pco_vec(&tctx->b, dest, chans, comps);
+         }
+      }
+   }
+
    unsigned stride;
    unsigned count;
    bool is_inline_ubo;

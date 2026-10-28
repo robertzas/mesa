@@ -1933,6 +1933,14 @@ static void pvr_init_descriptors(pco_data *data,
 
          binding_data->is_inline_ubo = layout_binding->type ==
                                        VK_DESCRIPTOR_TYPE_INLINE_UNIFORM_BLOCK;
+
+         binding_data->jt_ubo_ok =
+            (layout_binding->type == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER ||
+             layout_binding->type == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC) &&
+            layout_binding->descriptor_count == 1 &&
+            !(layout_binding->flags &
+              (VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT |
+               VK_DESCRIPTOR_BINDING_UPDATE_UNUSED_WHILE_PENDING_BIT));
       }
    }
 }
@@ -2248,6 +2256,7 @@ static void pvr_postprocess_shader_data(pco_data *data,
    }
 
    pvr_setup_descriptors(data, nir, layout);
+   pco_jt_promote_ubos(nir, data);
 
    /* TODO: common things, like large constants being put into shareds. */
 }
