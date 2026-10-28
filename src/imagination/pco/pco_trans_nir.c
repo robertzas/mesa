@@ -1399,20 +1399,25 @@ static pco_instr *trans_load_buffer(trans_ctx *tctx,
 
          if (jt_ubo->count && !(offset & 3) &&
              offset / 4 + chans <= jt_ubo->count) {
+            bool jt_mov = debug_get_bool_option("PCO_JT_UBO_MOV", true);
             if (chans <= 4) {
                pco_ref src = pco_ref_hwreg_vec(jt_ubo->start + offset / 4,
                                                PCO_REG_CLASS_SHARED,
                                                chans);
+               if (jt_mov)
+                  return pco_mov(&tctx->b, dest, src, .rpt = chans);
                return pco_mbyp(&tctx->b, dest, src, .rpt = chans);
             }
 
             pco_ref comps[NIR_MAX_VEC_COMPONENTS];
             for (unsigned c = 0; c < chans; ++c) {
                comps[c] = pco_ref_new_ssa32(tctx->func);
-               pco_mbyp(&tctx->b,
-                        comps[c],
-                        pco_ref_hwreg(jt_ubo->start + offset / 4 + c,
-                                      PCO_REG_CLASS_SHARED));
+               pco_ref src = pco_ref_hwreg(jt_ubo->start + offset / 4 + c,
+                                           PCO_REG_CLASS_SHARED);
+               if (jt_mov)
+                  pco_mov(&tctx->b, comps[c], src);
+               else
+                  pco_mbyp(&tctx->b, comps[c], src);
             }
             return pco_vec(&tctx->b, dest, chans, comps);
          }
