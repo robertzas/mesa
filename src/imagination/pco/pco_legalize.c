@@ -14,6 +14,7 @@
 #include "pco_builder.h"
 #include "pco_internal.h"
 #include "util/macros.h"
+#include "util/u_debug.h"
 
 #include <stdbool.h>
 #include <stdlib.h>
@@ -87,6 +88,47 @@ static void insert_mov_ref(pco_instr *instr, pco_ref *ref, bool needs_s124)
    *ref = new_ref;
 }
 
+DEBUG_GET_ONCE_BOOL_OPTION(jt_commute, "PCO_JT_COMMUTE", true)
+
+static bool jt_try_commute_srcs(pco_instr *instr,
+                                const struct pco_op_info *info)
+{
+   if (instr->op != PCO_OP_FADD && instr->op != PCO_OP_FMUL &&
+       instr->op != PCO_OP_FMAD) {
+      return false;
+   }
+
+   if (!debug_get_option_jt_commute())
+      return false;
+
+   if (!info->src_intrn_map[0] || !info->src_intrn_map[1])
+      return false;
+
+   enum pco_io io0 = PCO_IO_S0 + info->src_intrn_map[0] - 1;
+   enum pco_io io1 = PCO_IO_S0 + info->src_intrn_map[1] - 1;
+   pco_ref *a = &instr->src[0];
+   pco_ref *b = &instr->src[1];
+
+   if (ref_src_map_valid(*b, io1, NULL) || !ref_src_map_valid(*b, io0, NULL) ||
+       !ref_src_map_valid(*a, io1, NULL)) {
+      return false;
+   }
+
+   pco_ref a_mods = *a;
+   a_mods.abs = false;
+   if (instr->op == PCO_OP_FMAD)
+      a_mods.neg = false;
+
+   if (pco_ref_has_mods_set(a_mods))
+      return false;
+
+   pco_ref tmp = *a;
+   *a = *b;
+   *b = tmp;
+
+   return true;
+}
+
 /**
  * \brief Try to legalize an instruction's hardware source mappings.
  *
@@ -97,7 +139,7 @@ static void insert_mov_ref(pco_instr *instr, pco_ref *ref, bool needs_s124)
 static bool try_legalize_src_mappings(pco_instr *instr,
                                       const struct pco_op_info *info)
 {
-   bool progress = false;
+   bool progress = jt_try_commute_srcs(instr, info);
    bool needs_s124;
 
    /* Check dests. */
