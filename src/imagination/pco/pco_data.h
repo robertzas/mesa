@@ -131,6 +131,7 @@ typedef struct _pco_fs_data {
    } meta_present;
 
    bool ms_trivial;
+   bool sample_check;
    bool unwritten_outputs;
 } pco_fs_data;
 

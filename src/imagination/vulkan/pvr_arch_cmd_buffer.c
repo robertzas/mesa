@@ -7608,6 +7608,8 @@ void PVR_PER_ARCH(set_xfb_main_program_ppp_state)(
    pvr_setup_stream_out(cmd_buffer, temp_size, pds_program);
 }
 
+DEBUG_GET_ONCE_BOOL_OPTION(jt_pixel_rate, "PVR_JT_PIXEL_RATE", true)
+
 static VkResult
 setup_pds_fragment_program(struct pvr_cmd_buffer *const cmd_buffer,
                            struct pvr_pds_upload *pds_fragment_program)
@@ -7634,6 +7636,10 @@ setup_pds_fragment_program(struct pvr_cmd_buffer *const cmd_buffer,
       .dual_phase = fs_data->fs.uses.phase_change,
    };
    VkResult result;
+
+   if (debug_get_option_jt_pixel_rate() &&
+       !fs_data->fs.uses.sample_shading && !fs_data->fs.sample_check)
+      doutu.sample_rate = PDSC_DOUTU_SAMPLE_RATE_INSTANCE;
 
    unsigned code_offset = ROGUE_TA_STATE_PDS_SHADERBASE_ADDR_CODE_OFFSET;
    result = pvr_arch_cmd_buffer_upload_pds(
