@@ -71,6 +71,8 @@
 #include "util/compiler.h"
 #include "util/list.h"
 #include "util/macros.h"
+#include "util/log.h"
+#include "util/u_debug.h"
 #include "util/u_dynarray.h"
 #include "util/u_math.h"
 #include "util/u_pack_color.h"
@@ -202,8 +204,73 @@ static void pvr_cmd_buffer_free_sub_cmds(struct pvr_cmd_buffer *cmd_buffer)
    }
 }
 
+struct pvr_jt_check {
+   const uint32_t *map;
+   uint64_t dev_addr;
+   uint32_t kind;
+   uint32_t stage;
+   uint32_t n;
+   uint32_t data[32];
+};
+
+static void pvr_jt_check_add(struct pvr_cmd_buffer *cmd_buffer,
+                             const struct pvr_suballoc_bo *bo,
+                             uint32_t kind,
+                             uint32_t stage,
+                             uint32_t n)
+{
+   struct pvr_jt_check c = {
+      .map = pvr_bo_suballoc_get_map_addr(bo),
+      .dev_addr = bo->dev_addr.addr,
+      .kind = kind,
+      .stage = stage,
+      .n = MIN2(n, ARRAY_SIZE(c.data)),
+   };
+
+   memcpy(c.data, c.map, c.n * sizeof(uint32_t));
+   util_dynarray_append(&cmd_buffer->jt_checks, c);
+}
+
+static void pvr_jt_check_verify(struct pvr_cmd_buffer *cmd_buffer)
+{
+   static unsigned logged;
+   static unsigned checked;
+   static unsigned bad;
+
+   util_dynarray_foreach (&cmd_buffer->jt_checks, struct pvr_jt_check, c) {
+      ++checked;
+      if (!memcmp(c->data, c->map, c->n * sizeof(uint32_t)))
+         continue;
+
+      ++bad;
+      for (unsigned i = 0; i < c->n && logged < 400; ++i) {
+         if (c->data[i] == c->map[i])
+            continue;
+
+         ++logged;
+         mesa_logi("jtshdbg clobber kind %u stage %u addr 0x%" PRIx64
+                   " dw %u/%u was 0x%08x now 0x%08x",
+                   c->kind,
+                   c->stage,
+                   c->dev_addr,
+                   i,
+                   c->n,
+                   c->data[i],
+                   c->map[i]);
+      }
+   }
+
+   if (util_dynarray_num_elements(&cmd_buffer->jt_checks, struct pvr_jt_check))
+      mesa_logi("jtshdbg verified %u bad %u", checked, bad);
+
+   util_dynarray_clear(&cmd_buffer->jt_checks);
+}
+
 static void pvr_cmd_buffer_free_resources(struct pvr_cmd_buffer *cmd_buffer)
 {
+   pvr_jt_check_verify(cmd_buffer);
+   util_dynarray_fini(&cmd_buffer->jt_checks);
+
    vk_free(&cmd_buffer->vk.pool->alloc,
            cmd_buffer->state.gfx_desc_state.push_set);
    vk_free(&cmd_buffer->vk.pool->alloc,
@@ -5711,6 +5778,8 @@ static VkResult pvr_flush_push_descriptors(
    }
    return VK_SUCCESS;
 }
+
+DEBUG_GET_ONCE_BOOL_OPTION(jt_shdbg, "PVR_JT_SHDBG", false)
 
 static VkResult pvr_setup_descriptor_mappings(
    struct pvr_cmd_buffer *const cmd_buffer,
