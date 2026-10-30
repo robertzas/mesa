@@ -726,7 +726,8 @@ pvr_get_image_format_properties(struct pvr_physical_device *pdevice,
          rogue_get_render_size_max_z(&pdevice->dev_info);
 
       pImageFormatProperties->maxArrayLayers = max_array_layers;
-      pImageFormatProperties->sampleCounts = max_sample_bits;
+      pImageFormatProperties->sampleCounts =
+         pvr_jt_max_samples() >= 4 ? max_sample_bits : VK_SAMPLE_COUNT_1_BIT;
    }
 
    if (!(tiling_features2 & VK_FORMAT_FEATURE_2_COLOR_ATTACHMENT_BIT ||

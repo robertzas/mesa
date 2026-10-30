@@ -117,4 +117,6 @@ void pvr_physical_device_destroy(struct vk_physical_device *vk_pdevice);
 void pvr_physical_device_free_pipeline_cache(
    struct pvr_physical_device *const pdevice);
 
+uint32_t pvr_jt_max_samples(void);
+
 #endif /* PVR_PHYSICAL_DEVICE_H */

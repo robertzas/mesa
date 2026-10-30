@@ -20,6 +20,7 @@
 #include "util/ralloc.h"
 #include "util/detect_os.h"
 #include "util/os_misc.h"
+#include "util/u_debug.h"
 
 #include "vk_util.h"
 #include "vk_log.h"
@@ -628,6 +629,13 @@ static uint32_t get_api_version(void)
 static unsigned
 get_custom_border_color_samplers(const struct pvr_device_info *dev_info);
 
+DEBUG_GET_ONCE_NUM_OPTION(jt_max_samples, "PVR_JT_MAX_SAMPLES", 4)
+
+uint32_t pvr_jt_max_samples(void)
+{
+   return debug_get_option_jt_max_samples();
+}
+
 static bool pvr_physical_device_get_properties(
    const struct pvr_physical_device *const pdevice,
    struct vk_properties *const properties)
@@ -645,7 +653,10 @@ static bool pvr_physical_device_get_properties(
 
    const uint32_t max_render_size = rogue_get_render_size_max(dev_info);
 
-   const uint32_t max_sample_bits = ((max_multisample << 1) - 1);
+   UNUSED const uint32_t max_sample_bits = ((max_multisample << 1) - 1);
+   const VkSampleCountFlags sample_counts =
+      pvr_jt_max_samples() >= 4 ? VK_SAMPLE_COUNT_1_BIT | VK_SAMPLE_COUNT_4_BIT
+                                : VK_SAMPLE_COUNT_1_BIT;
 
    UNUSED const uint32_t max_user_vertex_components =
       pvr_get_max_user_vertex_output_components(dev_info);
@@ -809,15 +820,15 @@ static bool pvr_physical_device_get_properties(
       .maxFramebufferLayers = 256U,
 
       /* Note: update nir_shader_compiler_options.max_samples when changing this. */
-      .framebufferColorSampleCounts = max_sample_bits,
-      .framebufferDepthSampleCounts = max_sample_bits,
-      .framebufferStencilSampleCounts = max_sample_bits,
-      .framebufferNoAttachmentsSampleCounts = max_sample_bits,
+      .framebufferColorSampleCounts = sample_counts,
+      .framebufferDepthSampleCounts = sample_counts,
+      .framebufferStencilSampleCounts = sample_counts,
+      .framebufferNoAttachmentsSampleCounts = sample_counts,
       .maxColorAttachments = 4U,
-      .sampledImageColorSampleCounts = max_sample_bits,
-      .sampledImageIntegerSampleCounts = max_sample_bits,
-      .sampledImageDepthSampleCounts = max_sample_bits,
-      .sampledImageStencilSampleCounts = max_sample_bits,
+      .sampledImageColorSampleCounts = sample_counts,
+      .sampledImageIntegerSampleCounts = sample_counts,
+      .sampledImageDepthSampleCounts = sample_counts,
+      .sampledImageStencilSampleCounts = sample_counts,
       .storageImageSampleCounts = VK_SAMPLE_COUNT_1_BIT, /* Requires shaderStorageImageMultisample */
       .maxSampleMaskWords = 1U,
       .timestampComputeAndGraphics = false,
@@ -884,7 +895,7 @@ static bool pvr_physical_device_get_properties(
       .maxDescriptorSetUpdateAfterBindInputAttachments = 0,
       .filterMinmaxSingleComponentFormats = false,
       .filterMinmaxImageComponentMapping = false,
-      .framebufferIntegerColorSampleCounts = max_sample_bits,
+      .framebufferIntegerColorSampleCounts = sample_counts,
 
       /* Vulkan 1.0 / VK_KHR_maintenance2 */
       .pointClippingBehavior =
