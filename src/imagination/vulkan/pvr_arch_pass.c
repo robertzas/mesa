@@ -856,7 +856,7 @@ PVR_PER_ARCH(CreateRenderPass2)(VkDevice _device,
        * RTA clears are needed, PBE resolves can't be used.
        */
       attachment->is_pbe_downscalable =
-         PVR_HAS_FEATURE(dev_info, gs_rta_support) &&
+         (PVR_HAS_FEATURE(dev_info, gs_rta_support) || pvr_jt_pbe_resolve()) &&
          pvr_arch_format_is_pbe_downscalable(&device->pdevice->dev_info,
                                              attachment->vk_format);
 

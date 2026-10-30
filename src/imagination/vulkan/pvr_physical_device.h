@@ -118,5 +118,6 @@ void pvr_physical_device_free_pipeline_cache(
    struct pvr_physical_device *const pdevice);
 
 uint32_t pvr_jt_max_samples(void);
+bool pvr_jt_pbe_resolve(void);
 
 #endif /* PVR_PHYSICAL_DEVICE_H */

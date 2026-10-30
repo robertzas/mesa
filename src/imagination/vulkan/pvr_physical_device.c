@@ -636,6 +636,13 @@ uint32_t pvr_jt_max_samples(void)
    return debug_get_option_jt_max_samples();
 }
 
+DEBUG_GET_ONCE_BOOL_OPTION(jt_pbe_resolve, "PVR_JT_PBE_RESOLVE", false)
+
+bool pvr_jt_pbe_resolve(void)
+{
+   return debug_get_option_jt_pbe_resolve();
+}
+
 static bool pvr_physical_device_get_properties(
    const struct pvr_physical_device *const pdevice,
    struct vk_properties *const properties)
