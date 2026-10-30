@@ -629,7 +629,8 @@ static uint32_t get_api_version(void)
 static unsigned
 get_custom_border_color_samplers(const struct pvr_device_info *dev_info);
 
-DEBUG_GET_ONCE_NUM_OPTION(jt_max_samples, "PVR_JT_MAX_SAMPLES", 4)
+DEBUG_GET_ONCE_NUM_OPTION(jt_max_samples, "PVR_JT_MAX_SAMPLES",
+                          DETECT_OS_ANDROID ? 1 : 4)
 
 uint32_t pvr_jt_max_samples(void)
 {
