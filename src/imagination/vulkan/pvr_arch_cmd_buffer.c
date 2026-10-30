@@ -8775,6 +8775,9 @@ static VkResult pvr_validate_draw_state(struct pvr_cmd_buffer *cmd_buffer)
    bool bstencil_keep;
    VkResult result;
 
+   if (gfx_pipeline->jt_skip)
+      return VK_INCOMPLETE;
+
    pvr_arch_cmd_buffer_start_sub_cmd(cmd_buffer, PVR_SUB_CMD_TYPE_GRAPHICS);
 
    result = pvr_arch_validate_xfb_state(cmd_buffer);

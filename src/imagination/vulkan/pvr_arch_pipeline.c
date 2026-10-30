@@ -59,6 +59,7 @@
 
 #include "nir/nir_xfb_info.h"
 #include "util/blob.h"
+#include "util/hash_table.h"
 #include "util/log.h"
 #include "util/macros.h"
 #include "util/mesa-blake3.h"
@@ -2570,6 +2571,34 @@ static bool pvr_jt_gfx_cache_enabled(void)
    return enabled;
 }
 
+static bool pvr_jt_skip_fs(uint32_t hash)
+{
+   const char *list = os_get_option("PVR_JT_SKIP_FS");
+   bool invert;
+
+   if (!list || !*list)
+      return false;
+
+   invert = *list == '!';
+   if (invert)
+      list++;
+
+   while (*list) {
+      char *end;
+      unsigned long v = strtoul(list, &end, 16);
+
+      if (end == list)
+         break;
+
+      if ((uint32_t)v == hash)
+         return !invert;
+
+      list = *end ? end + 1 : end;
+   }
+
+   return invert;
+}
+
 static bool pvr_jt_gfx_cache_log(void)
 {
    static int log = -1;
@@ -3302,6 +3331,16 @@ jt_compiled:
                                   &fragment_state->shader_bo);
       if (result != VK_SUCCESS)
          goto err_free_pipeline_xfb_state;
+
+      gfx_pipeline->jt_fs_hash = _mesa_hash_data(jt_bin.fs_bin, jt_bin.fs_size);
+      gfx_pipeline->jt_skip = pvr_jt_skip_fs(gfx_pipeline->jt_fs_hash);
+
+      if (debug_get_bool_option("PVR_JT_SHDBG", false))
+         mesa_logi("jtshdbg fs size %u hit %d hash %08x skip %d",
+                   jt_bin.fs_size,
+                   jt_hit,
+                   gfx_pipeline->jt_fs_hash,
+                   gfx_pipeline->jt_skip);
    }
 
    struct vk_pipeline_robustness_state vs_rs;

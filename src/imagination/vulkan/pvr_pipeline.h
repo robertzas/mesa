@@ -159,6 +159,9 @@ struct pvr_graphics_pipeline {
 
    const char *vs_nir_str;
    const char *fs_nir_str;
+
+   uint32_t jt_fs_hash;
+   bool jt_skip;
 };
 
 struct pvr_private_compute_pipeline {
