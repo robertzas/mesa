@@ -4079,10 +4079,21 @@ pvr_resolve_unemitted_resolve_attachments(struct pvr_cmd_buffer *cmd_buffer,
       VkFormat src_format;
       VkFormat dst_format;
       VkImageCopy2 region;
-      VkResult result;
+      uint32_t skip_layers = 0U;
+      uint32_t layer_count;
+      VkResult result = VK_SUCCESS;
 
-      if (!surface->need_resolve ||
-          surface->resolve_type != PVR_RESOLVE_TYPE_TRANSFER) {
+      if (!surface->need_resolve)
+         continue;
+
+      if (surface->resolve_type == PVR_RESOLVE_TYPE_PBE) {
+         if (PVR_HAS_FEATURE(&cmd_buffer->device->pdevice->dev_info,
+                             gs_rta_support)) {
+            continue;
+         }
+
+         skip_layers = hw_render->view_mask;
+      } else if (surface->resolve_type != PVR_RESOLVE_TYPE_TRANSFER) {
          continue;
       }
 
@@ -4093,6 +4104,13 @@ pvr_resolve_unemitted_resolve_attachments(struct pvr_cmd_buffer *cmd_buffer,
       region.srcSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
       region.dstSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
 
+      layer_count = MIN2(region.srcSubresource.layerCount,
+                         region.dstSubresource.layerCount);
+      if (skip_layers && layer_count <= 32U &&
+          !(BITFIELD_MASK(layer_count) & ~skip_layers)) {
+         continue;
+      }
+
       /* TODO: if ERN_46863 is supported, Depth and stencil are sampled
        * separately from images with combined depth+stencil. Add logic here to
        * handle it using appropriate format from image view.
@@ -4102,11 +4120,33 @@ pvr_resolve_unemitted_resolve_attachments(struct pvr_cmd_buffer *cmd_buffer,
       src_view->vk.image->format = src_view->vk.format;
       dst_view->vk.image->format = dst_view->vk.format;
 
-      result = pvr_copy_or_resolve_color_image_region(
-         cmd_buffer,
-         vk_to_pvr_image(src_view->vk.image),
-         vk_to_pvr_image(dst_view->vk.image),
-         &region);
+      if (skip_layers) {
+         const uint32_t src_base = region.srcSubresource.baseArrayLayer;
+         const uint32_t dst_base = region.dstSubresource.baseArrayLayer;
+
+         region.srcSubresource.layerCount = 1U;
+         region.dstSubresource.layerCount = 1U;
+
+         for (uint32_t l = 0U; l < layer_count && result == VK_SUCCESS; l++) {
+            if (l < 32U && (skip_layers & BITFIELD_BIT(l)))
+               continue;
+
+            region.srcSubresource.baseArrayLayer = src_base + l;
+            region.dstSubresource.baseArrayLayer = dst_base + l;
+
+            result = pvr_copy_or_resolve_color_image_region(
+               cmd_buffer,
+               vk_to_pvr_image(src_view->vk.image),
+               vk_to_pvr_image(dst_view->vk.image),
+               &region);
+         }
+      } else {
+         result = pvr_copy_or_resolve_color_image_region(
+            cmd_buffer,
+            vk_to_pvr_image(src_view->vk.image),
+            vk_to_pvr_image(dst_view->vk.image),
+            &region);
+      }
 
       src_view->vk.image->format = src_format;
       dst_view->vk.image->format = dst_format;
