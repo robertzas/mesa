@@ -637,7 +637,7 @@ uint32_t pvr_jt_max_samples(void)
    return debug_get_option_jt_max_samples();
 }
 
-DEBUG_GET_ONCE_BOOL_OPTION(jt_pbe_resolve, "PVR_JT_PBE_RESOLVE", false)
+DEBUG_GET_ONCE_BOOL_OPTION(jt_pbe_resolve, "PVR_JT_PBE_RESOLVE", true)
 
 bool pvr_jt_pbe_resolve(void)
 {
