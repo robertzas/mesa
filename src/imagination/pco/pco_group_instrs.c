@@ -15,8 +15,11 @@
 #include "pco_builder.h"
 #include "pco_map.h"
 #include "util/macros.h"
+#include "util/u_debug.h"
 
 #include <stdbool.h>
+
+DEBUG_GET_ONCE_BOOL_OPTION(jt_pack_p1, "PCO_JT_PACK_P1", true)
 
 /**
  * \brief Calculates the decode-assist value for an instruction group.
@@ -171,22 +174,134 @@ static inline void calc_align_padding(pco_igrp *last_igrp,
    }
 }
 
-/**
- * \brief Converts a PCO instruction to an instruction group.
- *
- * \param[in] b PCO builder.
- * \param[in] instr PCO instruction.
- * \param[out] igrp PCO instruction group.
- * \param[in,out] offset_bytes The cumulative shader offset (in bytes).
- */
-static void pco_instr_to_igrp(pco_builder *b,
-                              pco_instr *instr,
-                              pco_igrp *igrp,
-                              unsigned *offset_bytes)
+static bool pco_op_packable_in_phase1(enum pco_op op)
 {
-   pco_map_igrp(igrp, instr);
-   calc_lengths(igrp, offset_bytes);
-   pco_builder_insert_igrp(b, igrp);
+    switch (op) {
+    case PCO_OP_FADD:
+    case PCO_OP_FMUL:
+    case PCO_OP_FMAD:
+    case PCO_OP_MBYP:
+    case PCO_OP_FDSX:
+    case PCO_OP_FDSY:
+       return true;
+
+    default:
+       return false;
+    }
+}
+
+static bool pco_igrps_packable(pco_igrp *a, pco_igrp *b)
+{
+    pco_instr *ia = a->instrs[PCO_OP_PHASE_0];
+    pco_instr *ib = b->instrs[PCO_OP_PHASE_0];
+
+    if (!ia || !ib)
+       return false;
+
+    pco_foreach_phase_in_igrp (a, p)
+       if (p != PCO_OP_PHASE_0)
+          return false;
+
+    pco_foreach_phase_in_igrp (b, p)
+       if (p != PCO_OP_PHASE_0)
+          return false;
+
+    if (a->hdr.alutype != PCO_ALUTYPE_MAIN || b->hdr.alutype != PCO_ALUTYPE_MAIN)
+       return false;
+
+    if (a->hdr.oporg != PCO_OPORG_P0 || b->hdr.oporg != PCO_OPORG_P0)
+       return false;
+
+    if (!pco_op_packable_in_phase1(ia->op) || !pco_op_packable_in_phase1(ib->op))
+       return false;
+
+    if (ia->num_dests != 1 || ib->num_dests != 1)
+       return false;
+
+    if (ia->num_srcs > ROGUE_ALU_INPUT_GROUP_SIZE ||
+        ib->num_srcs > ROGUE_ALU_INPUT_GROUP_SIZE)
+       return false;
+
+    if (a->hdr.end || b->hdr.end || a->hdr.atom || b->hdr.atom)
+       return false;
+
+    if (a->hdr.rpt != 1 || b->hdr.rpt != 1)
+       return false;
+
+    if (a->hdr.cc != b->hdr.cc || a->hdr.olchk != b->hdr.olchk)
+       return false;
+
+    for (unsigned i = 0; i < ROGUE_MAX_ALU_INTERNAL_SOURCES; ++i) {
+       if (i == 4) {
+          if (pco_ref_is_null(a->iss.is[i]) || pco_ref_is_null(b->iss.is[i]))
+             return false;
+       } else if (!pco_ref_is_null(a->iss.is[i]) ||
+                  !pco_ref_is_null(b->iss.is[i])) {
+          return false;
+       }
+    }
+
+    if (pco_ref_is_null(a->dests.w[0]) || !pco_ref_is_null(a->dests.w[1]))
+       return false;
+
+    if (pco_ref_is_null(b->dests.w[0]) || !pco_ref_is_null(b->dests.w[1]))
+       return false;
+
+    for (unsigned s = 0; s < ROGUE_ALU_INPUT_GROUP_SIZE; ++s) {
+       if (!pco_ref_is_null(a->srcs.s[s]) && pco_ref_is_drc(a->srcs.s[s]))
+          return false;
+
+       if (!pco_ref_is_null(b->srcs.s[s]))
+          if (pco_ref_is_drc(b->srcs.s[s]) ||
+              !ref_src_map_valid(b->srcs.s[s], PCO_IO_S3 + s, NULL))
+             return false;
+    }
+
+    if (!pco_ref_is_temp(a->dests.w[0]) || !pco_ref_is_temp(b->dests.w[0]))
+       return false;
+
+    if (pco_refs_are_equal(a->dests.w[0], b->dests.w[0], false))
+       return false;
+
+    for (unsigned s = 0; s < ROGUE_ALU_INPUT_GROUP_SIZE; ++s)
+       if (!pco_ref_is_null(b->srcs.s[s]) &&
+           pco_refs_are_equal(b->srcs.s[s], a->dests.w[0], false))
+          return false;
+
+    return true;
+}
+
+static void pco_igrp_pack_phase1(pco_igrp *a, pco_igrp *b)
+{
+    pco_instr *ib = b->instrs[PCO_OP_PHASE_0];
+
+    a->instrs[PCO_OP_PHASE_1] = ib;
+    ib->phase = PCO_OP_PHASE_1;
+    ib->parent_igrp = a;
+    ralloc_steal(a, ib);
+
+    for (unsigned s = 0; s < ib->num_srcs; ++s) {
+       a->srcs.s[ROGUE_ALU_INPUT_GROUP_SIZE + s] = b->srcs.s[s];
+       ib->src[s].val = PCO_IO_S3 + s;
+    }
+
+    a->iss.is[5] = pco_ref_io(PCO_IO_FT1);
+
+    a->dests.w[1] = b->dests.w[0];
+    ib->dest[0].val = PCO_IO_FT1;
+
+    a->variant.instr[PCO_OP_PHASE_1].main =
+       b->variant.instr[PCO_OP_PHASE_0].main;
+
+    a->hdr.oporg = PCO_OPORG_P0_P1;
+    a->hdr.w0p = true;
+    a->hdr.w1p = true;
+
+    a->variant.hdr = pco_igrp_hdr_variant(a);
+    a->variant.lower_src = pco_igrp_src_variant(a, false);
+    a->variant.upper_src = pco_igrp_src_variant(a, true);
+    a->variant.iss = pco_igrp_iss_variant(a);
+    a->variant.dest = pco_igrp_dest_variant(a);
 }
 
 /**
@@ -197,23 +312,53 @@ static void pco_instr_to_igrp(pco_builder *b,
  */
 bool pco_group_instrs(pco_shader *shader)
 {
-   pco_builder b;
-   pco_igrp *igrp = NULL;
-   unsigned offset_bytes = 0;
+    pco_builder b;
+    pco_igrp *igrp = NULL;
+    unsigned offset_bytes = 0;
 
-   assert(!shader->is_grouped);
+    assert(!shader->is_grouped);
 
-   pco_foreach_func_in_shader (func, shader) {
-      /* TODO: double check that *start* alignment is satisfied by
-       * calc_align_padding when having multiple functions?
-       */
-      pco_foreach_block_in_func (block, func) {
-         b = pco_builder_create(func, pco_cursor_before_block(block));
-         pco_foreach_instr_in_block_safe (instr, block) {
-            igrp = pco_igrp_create(func);
-            pco_instr_to_igrp(&b, instr, igrp, &offset_bytes);
-         }
-      }
+    pco_foreach_func_in_shader (func, shader) {
+       /* TODO: double check that *start* alignment is satisfied by
+        * calc_align_padding when having multiple functions?
+        */
+       pco_foreach_block_in_func (block, func) {
+          b = pco_builder_create(func, pco_cursor_before_block(block));
+
+          for (pco_instr *instr = pco_first_instr(block); instr != NULL;) {
+             pco_instr *next =
+                pco_is_last_instr(instr) ? NULL : list_entry(instr->link.next, pco_instr, link);
+             pco_instr *after = next && !pco_is_last_instr(next) ? list_entry(next->link.next, pco_instr, link) : NULL;
+
+             igrp = pco_igrp_create(func);
+             pco_map_igrp(igrp, instr);
+
+             bool packed = false;
+             pco_igrp *igrp2 = NULL;
+
+             if (next) {
+                igrp2 = pco_igrp_create(func);
+                pco_map_igrp(igrp2, next);
+
+                if (debug_get_option_jt_pack_p1() && pco_igrps_packable(igrp, igrp2)) {
+                   pco_igrp_pack_phase1(igrp, igrp2);
+                   ralloc_free(igrp2);
+                   igrp2 = NULL;
+                   packed = true;
+                }
+             }
+
+             calc_lengths(igrp, &offset_bytes);
+             pco_builder_insert_igrp(&b, igrp);
+
+             if (igrp2) {
+                calc_lengths(igrp2, &offset_bytes);
+                pco_builder_insert_igrp(&b, igrp2);
+             }
+
+             instr = after;
+          }
+       }
 
       /* Ensure the final instruction group has a total size and offset
        * that are a multiple of the icache alignment.
