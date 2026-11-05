@@ -53,11 +53,16 @@ lower_insert_extract = [
 lower_algebraic_late.extend(lower_insert_extract)
 
 lower_b2b = [
-   (('b2b32', a), ('ineg', ('b2i32', a))),
-   (('b2b1', a), ('ine', a, 0)),
+    (('b2b32', a), ('ineg', ('b2i32', a))),
+    (('b2b1', a), ('ine', a, 0)),
 ]
 
 lower_algebraic.extend(lower_b2b)
+
+lower_algebraic.append(
+   (('frcp', ('frsq', a)),
+    ('fmul', a, ('frsq', a)),
+    'debug_get_option_jt_sqrt_mul()'))
 
 lower_scmp = [
    # Float comparisons + bool conversions.
@@ -81,6 +86,7 @@ params=[]
 def run():
     import nir_algebraic  # pylint: disable=import-error
     print('#include "pco_internal.h"')
+    print('DEBUG_GET_ONCE_BOOL_OPTION(jt_sqrt_mul, "PCO_JT_SQRT_MUL", true)')
     print(nir_algebraic.AlgebraicPass('pco_nir_lower_algebraic', lower_algebraic, params=params).render())
     print(nir_algebraic.AlgebraicPass('pco_nir_lower_algebraic_late', lower_algebraic_late, params=params).render())
 
