@@ -354,6 +354,7 @@ bool pco_group_instrs(pco_shader *shader)
              if (igrp2) {
                 calc_lengths(igrp2, &offset_bytes);
                 pco_builder_insert_igrp(&b, igrp2);
+                igrp = igrp2;
              }
 
              instr = after;
