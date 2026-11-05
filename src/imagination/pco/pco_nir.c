@@ -25,7 +25,7 @@
 #define PCO_SHMEM_THRESHOLD (0.75f)
 
 /** SPIR-V to NIR options. */
-static const struct spirv_to_nir_options spirv_options = {
+static struct spirv_to_nir_options spirv_options = {
    .environment = NIR_SPIRV_VULKAN,
 
    .ubo_addr_format = nir_address_format_vec2_index_32bit_offset,
@@ -88,8 +88,11 @@ static const nir_shader_compiler_options nir_options = {
  *
  * \return The SPIR-V to NIR options.
  */
+DEBUG_GET_ONCE_BOOL_OPTION(jt_mediump16, "PCO_JT_MEDIUMP16", true)
+
 const struct spirv_to_nir_options *pco_spirv_options(void)
 {
+   spirv_options.mediump_16bit_alu = debug_get_option_jt_mediump16();
    return &spirv_options;
 }
 
@@ -507,6 +510,164 @@ static bool should_vectorize_mem_cb(unsigned align_mul,
    return true;
 }
 
+static bool jt_f16_pack_op(nir_op op)
+{
+   switch (op) {
+   case nir_op_fadd:
+   case nir_op_fsub:
+   case nir_op_fmul:
+   case nir_op_ffma:
+   case nir_op_f2f16:
+   case nir_op_f2f16_rtne:
+   case nir_op_f2f16_rtz:
+   case nir_op_f2f32:
+      return true;
+   default:
+      return false;
+   }
+}
+
+static bool jt_f16_srcs_full_vec(nir_alu_instr *alu)
+{
+   const nir_op_info *info = &nir_op_infos[alu->op];
+   for (unsigned s = 0; s < info->num_inputs; ++s) {
+      unsigned chans = nir_ssa_alu_instr_src_components(alu, s);
+      if (!nir_is_sequential_comp_swizzle((uint8_t *)alu->src[s].swizzle, chans))
+         return false;
+      if (chans != nir_src_num_components(alu->src[s].src))
+         return false;
+   }
+   return true;
+}
+
+static bool jt_f16_packed_candidate(nir_alu_instr *alu)
+{
+   if (!jt_f16_pack_op(alu->op) || !jt_f16_srcs_full_vec(alu))
+      return false;
+
+   if (alu->def.bit_size == 16)
+      return alu->def.num_components == 2;
+
+   return alu->op == nir_op_f2f32 && alu->def.num_components == 2 &&
+          alu->src[0].src.ssa->bit_size == 16 &&
+          nir_src_num_components(alu->src[0].src) == 2;
+}
+
+static uint8_t jt_f16_width_cb(const nir_instr *instr, UNUSED const void *data)
+{
+   if (instr->type == nir_instr_type_alu) {
+      nir_alu_instr *alu = nir_instr_as_alu(instr);
+      const nir_op_info *info = &nir_op_infos[alu->op];
+
+      bool any16 = alu->def.bit_size == 16;
+      for (unsigned s = 0; s < info->num_inputs; ++s)
+         if (alu->src[s].src.ssa->bit_size == 16)
+            any16 = true;
+
+      if (any16 && jt_f16_packed_candidate(alu))
+         return 8;
+   }
+
+   return 1;
+}
+
+static void jt_lower_f16_instr(nir_alu_instr *alu, bool *progress)
+{
+   nir_builder b = nir_builder_at(nir_before_instr(&alu->instr));
+   const nir_op_info *info = &nir_op_infos[alu->op];
+
+   nir_def *src[4] = { NULL };
+   for (unsigned s = 0; s < info->num_inputs; ++s) {
+      nir_alu_src as = alu->src[s];
+      unsigned chans = nir_ssa_alu_instr_src_components(alu, s);
+      if (as.src.ssa->bit_size == 16) {
+         if (as.src.ssa->num_components == 2 && chans != 2) {
+            nir_def *full = nir_f2f32(&b, as.src.ssa);
+            src[s] = nir_channel(&b, full, as.swizzle[0]);
+         } else {
+            as.src.ssa = nir_f2f32(&b, as.src.ssa);
+            src[s] = nir_mov_alu(&b, as, chans);
+         }
+      } else {
+         src[s] = nir_mov_alu(&b, as, chans);
+      }
+   }
+
+   nir_def *repl;
+   if (alu->op == nir_op_f2f16 || alu->op == nir_op_f2f16_rtne ||
+       alu->op == nir_op_f2f16_rtz) {
+      repl = src[0];
+   } else {
+      repl = nir_build_alu(&b, alu->op, src[0], src[1], src[2], src[3]);
+   }
+
+   if (alu->def.bit_size == 16) {
+      nir_foreach_use_safe (use, &alu->def) {
+         nir_instr *parent = nir_src_use_instr(use);
+         if (parent && parent->type == nir_instr_type_alu) {
+            nir_alu_instr *pu = nir_instr_as_alu(parent);
+            if (pu->op == nir_op_f2f32) {
+               nir_def_replace(&pu->def, repl);
+               nir_instr_remove(parent);
+               continue;
+            }
+            if (jt_f16_packed_candidate(pu)) {
+               jt_lower_f16_instr(pu, progress);
+               continue;
+            }
+         }
+         use->ssa = repl;
+      }
+   } else {
+      nir_def_replace(&alu->def, repl);
+   }
+
+   nir_instr_remove(&alu->instr);
+   *progress = true;
+}
+
+static bool pco_nir_lower_f16(nir_shader *shader)
+{
+   bool progress = false;
+
+   nir_foreach_function_impl (impl, shader) {
+      nir_foreach_block (block, impl) {
+      nir_foreach_instr_safe (instr, block) {
+         if (instr->type != nir_instr_type_alu)
+            continue;
+
+         nir_alu_instr *alu = nir_instr_as_alu(instr);
+         const nir_op_info *info = &nir_op_infos[alu->op];
+
+         if (alu->op == nir_op_f2f32 && alu->src[0].src.ssa->bit_size == 32) {
+            nir_builder b = nir_builder_at(nir_before_instr(&alu->instr));
+            nir_def *s = nir_mov_alu(&b, alu->src[0],
+                                     nir_ssa_alu_instr_src_components(alu, 0));
+            nir_def_replace(&alu->def, s);
+            nir_instr_remove(&alu->instr);
+            progress = true;
+            continue;
+         }
+
+         bool any16 = alu->def.bit_size == 16;
+         for (unsigned s = 0; s < info->num_inputs; ++s)
+            if (alu->src[s].src.ssa->bit_size == 16)
+               any16 = true;
+
+         if (!any16)
+            continue;
+
+         if (jt_f16_packed_candidate(alu))
+            continue;
+
+         jt_lower_f16_instr(alu, &progress);
+      }
+      }
+   }
+
+   return progress;
+}
+
 static void pco_nir_opt(pco_ctx *ctx, nir_shader *nir, pco_data *data, bool algebraic)
 {
    bool progress;
@@ -572,7 +733,8 @@ static void pco_nir_opt(pco_ctx *ctx, nir_shader *nir, pco_data *data, bool alge
       NIR_PASS(progress, nir, nir_opt_shrink_vectors, true);
 
       NIR_PASS(progress, nir, nir_opt_loop);
-      NIR_PASS(progress, nir, nir_lower_alu_to_scalar, NULL, NULL);
+      NIR_PASS(progress, nir, nir_lower_alu_width, jt_f16_width_cb, NULL);
+      NIR_PASS(progress, nir, pco_nir_lower_f16);
       NIR_PASS(progress, nir, nir_opt_undef);
       NIR_PASS(progress, nir, nir_opt_loop_unroll);
    } while (progress);

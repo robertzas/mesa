@@ -180,6 +180,8 @@ static bool pco_op_packable_in_phase1(enum pco_op op)
     case PCO_OP_FADD:
     case PCO_OP_FMUL:
     case PCO_OP_FMAD:
+    case PCO_OP_FADD_LP:
+    case PCO_OP_FMUL_LP:
     case PCO_OP_MBYP:
     case PCO_OP_FDSX:
     case PCO_OP_FDSY:

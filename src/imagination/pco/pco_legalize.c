@@ -94,7 +94,8 @@ static bool jt_try_commute_srcs(pco_instr *instr,
                                 const struct pco_op_info *info)
 {
    if (instr->op != PCO_OP_FADD && instr->op != PCO_OP_FMUL &&
-       instr->op != PCO_OP_FMAD) {
+       instr->op != PCO_OP_FMAD && instr->op != PCO_OP_FADD_LP &&
+       instr->op != PCO_OP_FMUL_LP) {
       return false;
    }
 

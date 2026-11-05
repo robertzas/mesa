@@ -81,6 +81,10 @@ static void split_dest_comps(trans_ctx *tctx, pco_instr *instr, pco_ref dest)
  */
 static inline pco_ref pco_ref_nir_def(const nir_def *def)
 {
+   if (def->bit_size == 16)
+      return pco_ref_ssa(def->index, 32,
+                         def->num_components == 2 ? 1 : def->num_components);
+
    return pco_ref_ssa(def->index, def->bit_size, def->num_components);
 }
 
@@ -3852,10 +3856,18 @@ trans_conv(trans_ctx *tctx, nir_op op, pco_ref dest, pco_ref src)
 
       /* TODO: support non-32 bit vars. */
       dest = pco_ref_bits(dest, 32);
+
+      if (pco_ref_get_chans(src) == 2 && pco_ref_get_chans(dest) == 1)
+         return pco_pck(&tctx->b,
+                       dest,
+                       src,
+                       .rpt = 2,
+                       .pck_fmt = pck_fmt,
+                       .roundzero = roundzero);
       break;
 
    case nir_op_f2f32:
-      assert(pco_ref_get_bits(src) == 16);
+      assert(pco_ref_get_bits(src) == 32);
 
       roundzero = false;
       pck_fmt = PCO_PCK_FMT_F16F16;
@@ -3863,6 +3875,14 @@ trans_conv(trans_ctx *tctx, nir_op op, pco_ref dest, pco_ref src)
 
       /* TODO: support non-32 bit vars. */
       src = pco_ref_bits(src, 32);
+
+      if (pco_ref_get_chans(dest) == 2 && pco_ref_get_chans(src) == 1)
+         return pco_unpck(&tctx->b,
+                          dest,
+                          pco_ref_elem(src, 0),
+                          .rpt = 2,
+                          .pck_fmt = pck_fmt,
+                          .roundzero = roundzero);
       break;
 
    case nir_op_f2i32:
@@ -3925,6 +3945,32 @@ static pco_instr *trans_alu(trans_ctx *tctx, nir_alu_instr *alu)
       src[s] = pco_ref_nir_alu_src_t(alu, s, tctx);
 
    pco_instr *instr;
+   if (alu->def.bit_size == 16) {
+      assert(alu->def.num_components == 2);
+      switch (alu->op) {
+      case nir_op_fadd:
+         instr = pco_fadd_lp(&tctx->b, dest, src[0], src[1]);
+         break;
+
+      case nir_op_fsub:
+         instr = pco_fadd_lp(&tctx->b, dest, pco_ref_neg(src[1]), src[0]);
+         break;
+
+      case nir_op_fmul:
+         instr = pco_fmul_lp(&tctx->b, dest, src[0], src[1]);
+         break;
+
+      case nir_op_ffma:
+         instr = pco_fmad(&tctx->b, dest, src[0], src[1], src[2], .lp = true);
+         break;
+
+      default:
+         UNREACHABLE("Unsupported f16 ALU op.");
+      }
+
+      return instr;
+   }
+
    switch (alu->op) {
    case nir_op_fneg:
       instr = pco_fneg(&tctx->b, dest, src[0]);
