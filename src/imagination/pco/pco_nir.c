@@ -602,22 +602,14 @@ static void jt_lower_f16_instr(nir_alu_instr *alu, bool *progress)
    }
 
    if (alu->def.bit_size == 16) {
-      nir_foreach_use_safe (use, &alu->def) {
-         nir_instr *parent = nir_src_use_instr(use);
-         if (parent && parent->type == nir_instr_type_alu) {
-            nir_alu_instr *pu = nir_instr_as_alu(parent);
-            if (pu->op == nir_op_f2f32) {
-               nir_def_replace(&pu->def, repl);
-               nir_instr_remove(parent);
-               continue;
-            }
-            if (jt_f16_packed_candidate(pu)) {
-               jt_lower_f16_instr(pu, progress);
-               continue;
-            }
-         }
-         use->ssa = repl;
-      }
+      nir_def *conv;
+      if (alu->op == nir_op_f2f16_rtz)
+         conv = nir_f2f16_rtz(&b, repl);
+      else if (alu->op == nir_op_f2f16_rtne)
+         conv = nir_f2f16_rtne(&b, repl);
+      else
+         conv = nir_f2f16(&b, repl);
+      nir_def_replace(&alu->def, conv);
    } else {
       nir_def_replace(&alu->def, repl);
    }
