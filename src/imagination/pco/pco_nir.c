@@ -88,7 +88,7 @@ static const nir_shader_compiler_options nir_options = {
  *
  * \return The SPIR-V to NIR options.
  */
-DEBUG_GET_ONCE_BOOL_OPTION(jt_mediump16, "PCO_JT_MEDIUMP16", true)
+DEBUG_GET_ONCE_BOOL_OPTION(jt_mediump16, "PCO_JT_MEDIUMP16", false)
 
 const struct spirv_to_nir_options *pco_spirv_options(void)
 {
