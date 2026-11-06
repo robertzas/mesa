@@ -532,9 +532,11 @@ static bool jt_f16_srcs_full_vec(nir_alu_instr *alu)
    const nir_op_info *info = &nir_op_infos[alu->op];
    for (unsigned s = 0; s < info->num_inputs; ++s) {
       unsigned chans = nir_ssa_alu_instr_src_components(alu, s);
-      if (!nir_is_sequential_comp_swizzle((uint8_t *)alu->src[s].swizzle, chans))
+      if (nir_alu_type_get_base_type(info->input_types[s]) != nir_type_float)
          return false;
-      if (chans != nir_src_num_components(alu->src[s].src))
+      if (alu->src[s].src.ssa->num_components != 2 || chans != 2)
+         return false;
+      if (!nir_is_sequential_comp_swizzle((uint8_t *)alu->src[s].swizzle, chans))
          return false;
    }
    return true;
@@ -542,10 +544,11 @@ static bool jt_f16_srcs_full_vec(nir_alu_instr *alu)
 
 static bool jt_f16_packed_candidate(nir_alu_instr *alu)
 {
+   const nir_op_info *info = &nir_op_infos[alu->op];
    if (!jt_f16_pack_op(alu->op) || !jt_f16_srcs_full_vec(alu))
       return false;
 
-   if (alu->def.bit_size == 16)
+   if (info->output_type == nir_type_float16)
       return alu->def.num_components == 2;
 
    return alu->op == nir_op_f2f32 && alu->def.num_components == 2 &&
@@ -557,107 +560,12 @@ static uint8_t jt_f16_width_cb(const nir_instr *instr, UNUSED const void *data)
 {
    if (instr->type == nir_instr_type_alu) {
       nir_alu_instr *alu = nir_instr_as_alu(instr);
-      const nir_op_info *info = &nir_op_infos[alu->op];
 
-      bool any16 = alu->def.bit_size == 16;
-      for (unsigned s = 0; s < info->num_inputs; ++s)
-         if (alu->src[s].src.ssa->bit_size == 16)
-            any16 = true;
-
-      if (any16 && jt_f16_packed_candidate(alu))
+      if (jt_f16_packed_candidate(alu))
          return 8;
    }
 
    return 1;
-}
-
-static void jt_lower_f16_instr(nir_alu_instr *alu, bool *progress)
-{
-   nir_builder b = nir_builder_at(nir_before_instr(&alu->instr));
-   const nir_op_info *info = &nir_op_infos[alu->op];
-
-   nir_def *src[4] = { NULL };
-   for (unsigned s = 0; s < info->num_inputs; ++s) {
-      nir_alu_src as = alu->src[s];
-      unsigned chans = nir_ssa_alu_instr_src_components(alu, s);
-      if (as.src.ssa->bit_size == 16) {
-         if (as.src.ssa->num_components == 2 && chans != 2) {
-            nir_def *full = nir_f2f32(&b, as.src.ssa);
-            src[s] = nir_channel(&b, full, as.swizzle[0]);
-         } else {
-            as.src.ssa = nir_f2f32(&b, as.src.ssa);
-            src[s] = nir_mov_alu(&b, as, chans);
-         }
-      } else {
-         src[s] = nir_mov_alu(&b, as, chans);
-      }
-   }
-
-   nir_def *repl;
-   if (alu->op == nir_op_f2f16 || alu->op == nir_op_f2f16_rtne ||
-       alu->op == nir_op_f2f16_rtz) {
-      repl = src[0];
-   } else {
-      repl = nir_build_alu(&b, alu->op, src[0], src[1], src[2], src[3]);
-   }
-
-   if (alu->def.bit_size == 16) {
-      nir_def *conv;
-      if (alu->op == nir_op_f2f16_rtz)
-         conv = nir_f2f16_rtz(&b, repl);
-      else if (alu->op == nir_op_f2f16_rtne)
-         conv = nir_f2f16_rtne(&b, repl);
-      else
-         conv = nir_f2f16(&b, repl);
-      nir_def_replace(&alu->def, conv);
-   } else {
-      nir_def_replace(&alu->def, repl);
-   }
-
-   nir_instr_remove(&alu->instr);
-   *progress = true;
-}
-
-static bool pco_nir_lower_f16(nir_shader *shader)
-{
-   bool progress = false;
-
-   nir_foreach_function_impl (impl, shader) {
-      nir_foreach_block (block, impl) {
-      nir_foreach_instr_safe (instr, block) {
-         if (instr->type != nir_instr_type_alu)
-            continue;
-
-         nir_alu_instr *alu = nir_instr_as_alu(instr);
-         const nir_op_info *info = &nir_op_infos[alu->op];
-
-         if (alu->op == nir_op_f2f32 && alu->src[0].src.ssa->bit_size == 32) {
-            nir_builder b = nir_builder_at(nir_before_instr(&alu->instr));
-            nir_def *s = nir_mov_alu(&b, alu->src[0],
-                                     nir_ssa_alu_instr_src_components(alu, 0));
-            nir_def_replace(&alu->def, s);
-            nir_instr_remove(&alu->instr);
-            progress = true;
-            continue;
-         }
-
-         bool any16 = alu->def.bit_size == 16;
-         for (unsigned s = 0; s < info->num_inputs; ++s)
-            if (alu->src[s].src.ssa->bit_size == 16)
-               any16 = true;
-
-         if (!any16)
-            continue;
-
-         if (jt_f16_packed_candidate(alu))
-            continue;
-
-         jt_lower_f16_instr(alu, &progress);
-      }
-      }
-   }
-
-   return progress;
 }
 
 static void pco_nir_opt(pco_ctx *ctx, nir_shader *nir, pco_data *data, bool algebraic)
@@ -726,7 +634,6 @@ static void pco_nir_opt(pco_ctx *ctx, nir_shader *nir, pco_data *data, bool alge
 
       NIR_PASS(progress, nir, nir_opt_loop);
       NIR_PASS(progress, nir, nir_lower_alu_width, jt_f16_width_cb, NULL);
-      NIR_PASS(progress, nir, pco_nir_lower_f16);
       NIR_PASS(progress, nir, nir_opt_undef);
       NIR_PASS(progress, nir, nir_opt_loop_unroll);
    } while (progress);

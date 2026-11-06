@@ -160,6 +160,7 @@ spv_to_nir(void *mem_ctx, uint32_t *spirv_map, unsigned spirv_len)
       .temp_addr_format = nir_address_format_62bit_generic,
       .constant_addr_format = nir_address_format_64bit_global,
       .create_library = true,
+      .mediump_16bit_alu = true,
    };
 
    nir_shader *nir = spirv_to_nir(spirv_map,

@@ -79,11 +79,10 @@ static void split_dest_comps(trans_ctx *tctx, pco_instr *instr, pco_ref dest)
  * \param[in] def The nir def.
  * \return The PCO reference.
  */
-static inline pco_ref pco_ref_nir_def(const nir_def *def)
+static inline pco_ref pco_ref_nir_def(const nir_def *def, bool is_float)
 {
-   if (def->bit_size == 16)
-      return pco_ref_ssa(def->index, 32,
-                         def->num_components == 2 ? 1 : def->num_components);
+   if (is_float && def->bit_size == 16 && def->num_components == 2)
+      return pco_ref_ssa(def->index, 32, 1);
 
    return pco_ref_ssa(def->index, def->bit_size, def->num_components);
 }
@@ -96,7 +95,7 @@ static inline pco_ref pco_ref_nir_def(const nir_def *def)
  */
 static inline pco_ref pco_ref_nir_src(const nir_src *src)
 {
-   return pco_ref_nir_def(src->ssa);
+   return pco_ref_nir_def(src->ssa, false);
 }
 
 /**
@@ -108,10 +107,10 @@ static inline pco_ref pco_ref_nir_src(const nir_src *src)
  */
 static inline pco_ref pco_ref_nir_def_t(const nir_def *def, trans_ctx *tctx)
 {
-   pco_ref ref = pco_ref_nir_def(def);
-
    bool is_float = BITSET_TEST(tctx->float_types, def->index);
    bool is_int = BITSET_TEST(tctx->int_types, def->index);
+
+   pco_ref ref = pco_ref_nir_def(def, is_float);
 
    if (is_float)
       ref.dtype = PCO_DTYPE_FLOAT;
@@ -161,7 +160,8 @@ pco_ref_nir_alu_src_t(const nir_alu_instr *alu, unsigned src, trans_ctx *tctx)
       _mesa_hash_table_u64_search(tctx->func->vec_infos, ref.val);
    ASSERTED bool replicated_scalar =
       nir_is_same_comp_swizzle((uint8_t *)alu_src->swizzle, chans) &&
-      !swizzle0 && pco_ref_get_chans(ref) == 1;
+      !swizzle0 && pco_ref_get_chans(ref) == 1 &&
+      nir_src_num_components(alu_src->src) == 1;
    assert(!!vec_info != replicated_scalar);
 
    /* One channel; just return its component. */
@@ -3828,6 +3828,24 @@ trans_trig(trans_ctx *tctx, nir_op op, pco_ref dest, pco_ref src)
                         fred_dest_b);
 }
 
+static void jt_packed_f16_vec_info(trans_ctx *tctx, pco_instr *instr, pco_ref packed)
+{
+   pco_func *func = tctx->func;
+   pco_vec_info *vec_info = rzalloc_size(func->vec_infos, sizeof(*vec_info));
+   vec_info->instr = instr;
+   vec_info->comps = rzalloc_array_size(vec_info, sizeof(*vec_info->comps), 2);
+
+   pco_ref tmp = pco_ref_new_ssa(func, 32, 2);
+   pco_unpck(&tctx->b, tmp, pco_ref_elem(packed, 0), .rpt = 2,
+             .pck_fmt = PCO_PCK_FMT_F16F16, .roundzero = false);
+   for (unsigned u = 0; u < 2; ++u) {
+      pco_ref comp = pco_ref_new_ssa(func, 32, 1);
+      vec_info->comps[u] = pco_comp(&tctx->b, comp, tmp, pco_ref_val16(u));
+   }
+
+   _mesa_hash_table_u64_insert(func->vec_infos, packed.val, vec_info);
+}
+
 static pco_instr *
 trans_conv(trans_ctx *tctx, nir_op op, pco_ref dest, pco_ref src)
 {
@@ -3857,17 +3875,20 @@ trans_conv(trans_ctx *tctx, nir_op op, pco_ref dest, pco_ref src)
       /* TODO: support non-32 bit vars. */
       dest = pco_ref_bits(dest, 32);
 
-      if (pco_ref_get_chans(src) == 2 && pco_ref_get_chans(dest) == 1)
-         return pco_pck(&tctx->b,
-                       dest,
-                       src,
-                       .rpt = 2,
-                       .pck_fmt = pck_fmt,
-                       .roundzero = roundzero);
+      if (pco_ref_get_chans(src) == 2 && pco_ref_get_chans(dest) == 1) {
+         pco_instr *pck = pco_pck(&tctx->b,
+                                 dest,
+                                 src,
+                                 .rpt = 2,
+                                 .pck_fmt = pck_fmt,
+                                 .roundzero = roundzero);
+         jt_packed_f16_vec_info(tctx, pck, dest);
+         return pck;
+      }
       break;
 
    case nir_op_f2f32:
-      assert(pco_ref_get_bits(src) == 32);
+      assert(pco_ref_get_bits(src) == 16 || pco_ref_get_bits(src) == 32);
 
       roundzero = false;
       pck_fmt = PCO_PCK_FMT_F16F16;
@@ -3876,13 +3897,14 @@ trans_conv(trans_ctx *tctx, nir_op op, pco_ref dest, pco_ref src)
       /* TODO: support non-32 bit vars. */
       src = pco_ref_bits(src, 32);
 
-      if (pco_ref_get_chans(dest) == 2 && pco_ref_get_chans(src) == 1)
+      if (pco_ref_get_chans(dest) == 2 && pco_ref_get_chans(src) == 1) {
          return pco_unpck(&tctx->b,
                           dest,
                           pco_ref_elem(src, 0),
                           .rpt = 2,
                           .pck_fmt = pck_fmt,
                           .roundzero = roundzero);
+      }
       break;
 
    case nir_op_f2i32:
@@ -3945,30 +3967,72 @@ static pco_instr *trans_alu(trans_ctx *tctx, nir_alu_instr *alu)
       src[s] = pco_ref_nir_alu_src_t(alu, s, tctx);
 
    pco_instr *instr;
-   if (alu->def.bit_size == 16) {
-      assert(alu->def.num_components == 2);
-      switch (alu->op) {
-      case nir_op_fadd:
-         instr = pco_fadd_lp(&tctx->b, dest, src[0], src[1]);
-         break;
+   bool any_f16 = info->output_type == nir_type_float16;
+   for (unsigned s = 0; s < num_srcs; ++s)
+      if (info->input_types[s] == nir_type_float16)
+         any_f16 = true;
 
-      case nir_op_fsub:
-         instr = pco_fadd_lp(&tctx->b, dest, pco_ref_neg(src[1]), src[0]);
-         break;
+   pco_ref real_dest = dest;
+   bool pack_back = false;
 
-      case nir_op_fmul:
-         instr = pco_fmul_lp(&tctx->b, dest, src[0], src[1]);
-         break;
-
-      case nir_op_ffma:
-         instr = pco_fmad(&tctx->b, dest, src[0], src[1], src[2], .lp = true);
-         break;
-
-      default:
-         UNREACHABLE("Unsupported f16 ALU op.");
+   if (any_f16 && !info->is_conversion) {
+      bool lp = info->output_type == nir_type_float16 &&
+                alu->def.num_components == 2 &&
+                (alu->op == nir_op_fadd || alu->op == nir_op_fsub ||
+                 alu->op == nir_op_fmul || alu->op == nir_op_ffma);
+      for (unsigned s = 0; lp && s < num_srcs; ++s) {
+         unsigned chans = nir_ssa_alu_instr_src_components(alu, s);
+         if (info->input_types[s] != nir_type_float16 ||
+             chans != 2 || nir_src_num_components(alu->src[s].src) != 2 ||
+             !nir_is_sequential_comp_swizzle((uint8_t *)alu->src[s].swizzle, 2))
+            lp = false;
       }
 
-      return instr;
+      if (lp) {
+         switch (alu->op) {
+         case nir_op_fadd:
+            instr = pco_fadd_lp(&tctx->b, dest, src[0], src[1]);
+            break;
+         case nir_op_fsub:
+            instr = pco_fadd_lp(&tctx->b, dest, pco_ref_neg(src[1]), src[0]);
+            break;
+         case nir_op_fmul:
+            instr = pco_fmul_lp(&tctx->b, dest, src[0], src[1]);
+            break;
+         case nir_op_ffma:
+            instr = pco_fmad(&tctx->b, dest, src[0], src[1], src[2], .lp = true);
+            break;
+         default:
+            UNREACHABLE("");
+         }
+         jt_packed_f16_vec_info(tctx, instr, dest);
+         return instr;
+      }
+
+      for (unsigned s = 0; s < num_srcs; ++s) {
+         if (info->input_types[s] != nir_type_float16)
+            continue;
+         unsigned chans = nir_ssa_alu_instr_src_components(alu, s);
+         unsigned ncomps = nir_src_num_components(alu->src[s].src);
+         unsigned rpt;
+         if (chans == 2 && ncomps == 2)
+            rpt = 2;
+         else if (ncomps == 1)
+            rpt = 1;
+         else
+            continue;
+         pco_ref sref = src[s];
+         pco_ref tmp = pco_ref_new_ssa(tctx->func, 32, chans);
+         pco_unpck(&tctx->b, tmp, pco_ref_elem(sref, 0),
+                   .rpt = rpt, .pck_fmt = PCO_PCK_FMT_F16F16,
+                   .roundzero = false);
+         src[s] = tmp;
+      }
+
+      if (info->output_type == nir_type_float16) {
+         dest = pco_ref_new_ssa(tctx->func, 32, alu->def.num_components);
+         pack_back = true;
+      }
    }
 
    switch (alu->op) {
@@ -4402,6 +4466,13 @@ static pco_instr *trans_alu(trans_ctx *tctx, nir_alu_instr *alu)
       instr = pco_mov(&tctx->b, dest, src[0]);
       break;
 
+   case nir_op_flrp: {
+      pco_ref tmp = pco_ref_new_ssa(tctx->func, 32, pco_ref_get_chans(dest));
+      pco_fadd(&tctx->b, tmp, pco_ref_neg(src[2]), pco_fone);
+      instr = pco_fmad(&tctx->b, dest, src[0], tmp, src[1]);
+      break;
+   }
+
    default:
       printf("Unsupported alu instruction: \"");
       nir_print_instr(&alu->instr, stdout);
@@ -4409,8 +4480,21 @@ static pco_instr *trans_alu(trans_ctx *tctx, nir_alu_instr *alu)
       UNREACHABLE("");
    }
 
-   if (!pco_ref_is_scalar(dest))
+   if (pack_back) {
+      pco_instr *pck;
+      if (alu->def.num_components == 2) {
+         pck = pco_pck(&tctx->b, real_dest, dest, .rpt = 2,
+                       .pck_fmt = PCO_PCK_FMT_F16F16, .roundzero = false);
+         jt_packed_f16_vec_info(tctx, pck, real_dest);
+      } else {
+         pck = pco_pck(&tctx->b, real_dest, dest,
+                       .pck_fmt = PCO_PCK_FMT_F16F16, .roundzero = false);
+         if (!pco_ref_is_scalar(real_dest))
+            split_dest_comps(tctx, pck, real_dest);
+      }
+   } else if (!pco_ref_is_scalar(dest)) {
       split_dest_comps(tctx, instr, dest);
+   }
 
    return instr;
 }
