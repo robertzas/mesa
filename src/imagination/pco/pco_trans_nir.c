@@ -81,7 +81,7 @@ static void split_dest_comps(trans_ctx *tctx, pco_instr *instr, pco_ref dest)
  */
 static inline pco_ref pco_ref_nir_def(const nir_def *def, bool is_float)
 {
-   if (is_float && def->bit_size == 16 && def->num_components == 2)
+   if (is_float && def->bit_size == 16)
       return pco_ref_ssa(def->index, 32, 1);
 
    return pco_ref_ssa(def->index, def->bit_size, def->num_components);
