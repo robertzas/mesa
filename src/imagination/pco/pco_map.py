@@ -2014,44 +2014,54 @@ group_map(O_FMAD,
    dests=[('w[0]', ('0', DEST(0)), 'ft0')]
 )
 group_map(O_FADD_LP,
-   hdr=(I_IGRP_HDR_MAIN, [
-      ('oporg', 'p0'),
-      ('olchk', OM_OLCHK),
-      ('w1p', False),
-      ('w0p', True),
-      ('cc', OM_EXEC_CND),
-      ('end', OM_END),
-      ('atom', OM_ATOM),
-      ('rpt', OM_RPT)
-   ]),
-   enc_ops=[('0', O_FADD_LP)],
-   srcs=[
-      ('s[0]', ('0', SRC(0)), 's0'),
-      ('s[1]', ('0', SRC(1)), 's1'),
-      ('s[2]', ('0', SRC(2)), 's2')
-   ],
-   iss=[('is[4]', 'ft0')],
-   dests=[('w[0]', ('0', DEST(0)), 'ft0')]
+    hdr=(I_IGRP_HDR_MAIN, [
+       ('oporg', 'p0_p2'),
+       ('olchk', OM_OLCHK),
+       ('w1p', True),
+       ('w0p', True),
+       ('cc', OM_EXEC_CND),
+       ('end', OM_END),
+       ('atom', OM_ATOM),
+       ('rpt', OM_RPT)
+    ]),
+    enc_ops=[
+       ('0', O_FADD_LP, [DEST(0)], [SRC(0), SRC(1)]),
+       ('2_mov', O_MOVC, ['_', DEST(0)], ['ftt', 'ft0', 'is4', 'ft0', '_'])
+    ],
+    srcs=[
+       ('s[0]', ('0', SRC(0)), 's0'),
+       ('s[1]', ('0', SRC(1)), 's1')
+    ],
+    iss=[('is[4]', 'fte')],
+    dests=[
+       ('w[0]', ('0', DEST(0)), 'ft0'),
+       ('w[1]', ('2_mov', DEST(1)), 'w1')
+    ]
 )
 group_map(O_FMUL_LP,
-   hdr=(I_IGRP_HDR_MAIN, [
-      ('oporg', 'p0'),
-      ('olchk', OM_OLCHK),
-      ('w1p', False),
-      ('w0p', True),
-      ('cc', OM_EXEC_CND),
-      ('end', OM_END),
-      ('atom', OM_ATOM),
-      ('rpt', OM_RPT)
-   ]),
-   enc_ops=[('0', O_FMUL_LP)],
-   srcs=[
-      ('s[0]', ('0', SRC(0)), 's0'),
-      ('s[1]', ('0', SRC(1)), 's1'),
-      ('s[2]', ('0', SRC(2)), 's2')
-   ],
-   iss=[('is[4]', 'ft0')],
-   dests=[('w[0]', ('0', DEST(0)), 'ft0')]
+    hdr=(I_IGRP_HDR_MAIN, [
+       ('oporg', 'p0_p2'),
+       ('olchk', OM_OLCHK),
+       ('w1p', True),
+       ('w0p', True),
+       ('cc', OM_EXEC_CND),
+       ('end', OM_END),
+       ('atom', OM_ATOM),
+       ('rpt', OM_RPT)
+    ]),
+    enc_ops=[
+       ('0', O_FMUL_LP, [DEST(0)], [SRC(0), SRC(1)]),
+       ('2_mov', O_MOVC, ['_', DEST(0)], ['ftt', 'ft0', 'is4', 'ft0', '_'])
+    ],
+    srcs=[
+       ('s[0]', ('0', SRC(0)), 's0'),
+       ('s[1]', ('0', SRC(1)), 's1')
+    ],
+    iss=[('is[4]', 'fte')],
+    dests=[
+       ('w[0]', ('0', DEST(0)), 'ft0'),
+       ('w[1]', ('2_mov', DEST(1)), 'w1')
+    ]
 )
 
 group_map(O_FRCP,
