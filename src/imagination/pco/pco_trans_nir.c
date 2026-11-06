@@ -3967,22 +3967,26 @@ static pco_instr *trans_alu(trans_ctx *tctx, nir_alu_instr *alu)
       src[s] = pco_ref_nir_alu_src_t(alu, s, tctx);
 
    pco_instr *instr;
-   bool any_f16 = info->output_type == nir_type_float16;
+   bool any_f16 = alu->def.bit_size == 16 &&
+                  BITSET_TEST(tctx->float_types, alu->def.index);
    for (unsigned s = 0; s < num_srcs; ++s)
-      if (info->input_types[s] == nir_type_float16)
+      if (nir_src_bit_size(alu->src[s].src) == 16 &&
+          BITSET_TEST(tctx->float_types, alu->src[s].src.ssa->index))
          any_f16 = true;
 
    pco_ref real_dest = dest;
    bool pack_back = false;
 
    if (any_f16 && !info->is_conversion) {
-      bool lp = info->output_type == nir_type_float16 &&
+      bool lp = alu->def.bit_size == 16 &&
+                BITSET_TEST(tctx->float_types, alu->def.index) &&
                 alu->def.num_components == 2 &&
                 (alu->op == nir_op_fadd || alu->op == nir_op_fsub ||
                  alu->op == nir_op_fmul || alu->op == nir_op_ffma);
       for (unsigned s = 0; lp && s < num_srcs; ++s) {
          unsigned chans = nir_ssa_alu_instr_src_components(alu, s);
-         if (info->input_types[s] != nir_type_float16 ||
+         if (nir_src_bit_size(alu->src[s].src) != 16 ||
+             !BITSET_TEST(tctx->float_types, alu->src[s].src.ssa->index) ||
              chans != 2 || nir_src_num_components(alu->src[s].src) != 2 ||
              !nir_is_sequential_comp_swizzle((uint8_t *)alu->src[s].swizzle, 2))
             lp = false;
@@ -4010,7 +4014,8 @@ static pco_instr *trans_alu(trans_ctx *tctx, nir_alu_instr *alu)
       }
 
       for (unsigned s = 0; s < num_srcs; ++s) {
-         if (info->input_types[s] != nir_type_float16)
+         if (nir_src_bit_size(alu->src[s].src) != 16 ||
+             !BITSET_TEST(tctx->float_types, alu->src[s].src.ssa->index))
             continue;
          unsigned chans = nir_ssa_alu_instr_src_components(alu, s);
          unsigned ncomps = nir_src_num_components(alu->src[s].src);
@@ -4029,7 +4034,8 @@ static pco_instr *trans_alu(trans_ctx *tctx, nir_alu_instr *alu)
          src[s] = tmp;
       }
 
-      if (info->output_type == nir_type_float16) {
+      if (alu->def.bit_size == 16 &&
+          BITSET_TEST(tctx->float_types, alu->def.index)) {
          dest = pco_ref_new_ssa(tctx->func, 32, alu->def.num_components);
          pack_back = true;
       }
