@@ -975,6 +975,8 @@ static pco_instr *trans_blend_srcover(trans_ctx *tctx,
       jt_f16sop(tctx, tpl_ar[0], i0, i1, dst, a, r, g, pco_ref_null());
       pco_pck(&tctx->b, t[3], i0, .pck_fmt = PCO_PCK_FMT_U8888,
               .scale = true);
+      if (debug_get_bool_option("PCO_JT_AR_ONLY1", false))
+         return pco_mbyp(&tctx->b, dest, dst, .rpt = 4);
       pco_ref s2 = bl;
       const char *jt_ar_src = getenv("PCO_JT_AR_SRC");
       switch (jt_ar_src ? atoi(jt_ar_src) : 0) {
