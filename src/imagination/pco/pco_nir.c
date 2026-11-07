@@ -998,17 +998,25 @@ static void jt_f16sop_rts(nir_shader *nir,
            format != PIPE_FORMAT_B8G8R8A8_UNORM) ||
           r->advanced_blend || r->colormask != BITFIELD_MASK(4) ||
           r->rgb.func != PIPE_BLEND_ADD || r->alpha.func != PIPE_BLEND_ADD ||
-          r->rgb.dst_factor != PIPE_BLENDFACTOR_INV_SRC_ALPHA ||
-          r->alpha.dst_factor != PIPE_BLENDFACTOR_INV_SRC_ALPHA ||
-          r->rgb.src_factor != r->alpha.src_factor)
+          r->rgb.dst_factor != PIPE_BLENDFACTOR_INV_SRC_ALPHA)
          continue;
 
-      if (r->rgb.src_factor == PIPE_BLENDFACTOR_ONE)
-         fs->jt_f16sop[rt] = 1;
-      else if (r->rgb.src_factor == PIPE_BLENDFACTOR_SRC_ALPHA)
-         fs->jt_f16sop[rt] = 2;
-      else
+      if (r->alpha.dst_factor == PIPE_BLENDFACTOR_INV_SRC_ALPHA &&
+          r->rgb.src_factor == r->alpha.src_factor) {
+         if (r->rgb.src_factor == PIPE_BLENDFACTOR_ONE)
+            fs->jt_f16sop[rt] = 1;
+         else if (r->rgb.src_factor == PIPE_BLENDFACTOR_SRC_ALPHA)
+            fs->jt_f16sop[rt] = 2;
+         else
+            continue;
+      } else if (r->alpha.dst_factor == PIPE_BLENDFACTOR_ZERO &&
+                 r->rgb.src_factor == PIPE_BLENDFACTOR_SRC_ALPHA &&
+                 r->alpha.src_factor == PIPE_BLENDFACTOR_ONE &&
+                 debug_get_bool_option("PCO_JT_F16SOP_AR", false)) {
+         fs->jt_f16sop[rt] = 3;
+      } else {
          continue;
+      }
 
       r->rgb = r->alpha = (nir_lower_blend_channel){
          .func = PIPE_BLEND_ADD,

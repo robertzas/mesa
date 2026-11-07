@@ -952,14 +952,34 @@ static pco_instr *trans_blend_srcover(trans_ctx *tctx,
       { 0x99, 0x99, 0xff, 0xd2, 0xc0, 0xbb, 0xbb, 0x00, 0x00, 0x00 },
    };
 
-   bool straight = nir_intrinsic_flags(intr);
+   static const uint8_t tpl_ar[][16] = {
+      { 0x23, 0x22, 0xaa, 0x80, 0xc0, 0x82, 0x92, 0x00, 0x00, 0x1a },
+      { 0x33, 0x99, 0xa2, 0x80, 0xc0, 0xa2, 0x22, 0x00, 0x00, 0x32 },
+      { 0x99, 0x99, 0x0f, 0x06, 0x46, 0x38, 0x82, 0x00, 0x00, 0x0b, 0x99,
+        0x99, 0x60 },
+      { 0x99, 0x99, 0xff, 0xd2, 0xc0, 0x22, 0x22, 0x00, 0x00, 0x00 },
+   };
+
+   unsigned mode = nir_intrinsic_flags(intr);
+   bool straight = mode == 1;
    pco_func *func = tctx->func;
    pco_ref r = src[0], g = src[1], bl = src[2], a = src[3], dst = src[4];
    pco_ref t[5];
    for (unsigned u = 0; u < ARRAY_SIZE(t); ++u)
       t[u] = pco_ref_new_ssa32(func);
 
-   if (straight) {
+   if (mode == 2) {
+      jt_f16sop(tctx, tpl_ar[0], t[0], t[1], dst, a, r, g, pco_ref_null());
+      jt_f16sop(tctx,
+                tpl_ar[1],
+                t[2],
+                pco_ref_null(),
+                dst,
+                a,
+                bl,
+                pco_zero,
+                pco_ref_null());
+   } else if (straight) {
       jt_f16sop(tctx, tpl[2], t[0], t[1], dst, a, r, g, pco_ref_null());
       jt_f16sop(tctx,
                 tpl[3],
@@ -985,7 +1005,7 @@ static pco_instr *trans_blend_srcover(trans_ctx *tctx,
 
    pco_pck(&tctx->b, t[3], t[0], .pck_fmt = PCO_PCK_FMT_U8888, .scale = true);
    jt_f16sop(tctx,
-             tpl[4],
+             mode == 2 ? tpl_ar[2] : tpl[4],
              t[4],
              pco_ref_null(),
              t[3],
@@ -995,7 +1015,7 @@ static pco_instr *trans_blend_srcover(trans_ctx *tctx,
              pco_ref_null());
 
    return jt_f16sop(tctx,
-                    tpl[5],
+                    mode == 2 ? tpl_ar[3] : tpl[5],
                     dest,
                     pco_ref_null(),
                     t[4],
