@@ -1009,15 +1009,17 @@ static pco_instr *trans_blend_srcover(trans_ctx *tctx,
       default:
          break;
       }
-      jt_f16sop(tctx,
-                tpl_ar[1],
-                i0,
-                pco_ref_null(),
-                dst,
-                (swap & 1) ? s2 : a,
-                (swap & 1) ? a : s2,
-                pco_zero,
-                pco_ref_null());
+       jt_f16sop(tctx,
+                 tpl_ar[1],
+                 i0,
+                 pco_ref_null(),
+                 dst,
+                 (swap & 1) ? s2 : a,
+                 (swap & 1) ? a : s2,
+                 debug_get_bool_option("PCO_JT_AR_S3NULL", false)
+                    ? pco_ref_null()
+                    : pco_zero,
+                 pco_ref_null());
       if (only == 2)
          return pco_mbyp(&tctx->b, dest, dst, .rpt = 4);
       jt_f16sop(tctx,
@@ -1042,15 +1044,17 @@ static pco_instr *trans_blend_srcover(trans_ctx *tctx,
                        pco_ref_null());
    } else if (mode == 2) {
       jt_f16sop(tctx, tpl_ar[0], t[0], t[1], dst, a, r, g, pco_ref_null());
-      jt_f16sop(tctx,
-                tpl_ar[1],
-                t[2],
-                pco_ref_null(),
-                dst,
-                a,
-                bl,
-                pco_zero,
-                pco_ref_null());
+       jt_f16sop(tctx,
+                 tpl_ar[1],
+                 t[2],
+                 pco_ref_null(),
+                 dst,
+                 a,
+                 bl,
+                 debug_get_bool_option("PCO_JT_AR_S3NULL", false)
+                    ? pco_ref_null()
+                    : pco_zero,
+                 pco_ref_null());
    } else if (straight) {
       jt_f16sop(tctx, tpl[2], t[0], t[1], dst, a, r, g, pco_ref_null());
       jt_f16sop(tctx,
