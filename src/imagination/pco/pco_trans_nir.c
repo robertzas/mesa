@@ -35,6 +35,14 @@ typedef struct _trans_ctx {
    enum pco_cf_node_flag flag; /** Implementation-defined control-flow flag. */
    bool ftz32b;
    bool olchk;
+   bool jt_shared_temps;
+   pco_ref *jt_alias;
+   struct jt_shared_temp {
+      unsigned index;
+      unsigned chans;
+      pco_ref ref;
+   } *jt_temps;
+   unsigned jt_ntemps, jt_temps_cap;
 
    BITSET_WORD *float_types; /** NIR SSA float vars. */
    BITSET_WORD *int_types; /** NIR SSA int vars. */
@@ -79,23 +87,17 @@ static void split_dest_comps(trans_ctx *tctx, pco_instr *instr, pco_ref dest)
  * \param[in] def The nir def.
  * \return The PCO reference.
  */
-static inline pco_ref pco_ref_nir_def(const nir_def *def, bool is_float)
+static inline pco_ref pco_ref_nir_def(const nir_def *def, bool is_float,
+                                      trans_ctx *tctx)
 {
+   if (tctx->jt_alias && def->index < tctx->shader->nir->num_ssa_defs &&
+       !pco_ref_is_null(tctx->jt_alias[def->index]))
+      return tctx->jt_alias[def->index];
+
    if (is_float && def->bit_size == 16)
       return pco_ref_ssa(def->index, 32, 1);
 
    return pco_ref_ssa(def->index, def->bit_size, def->num_components);
-}
-
-/**
- * \brief Translates a NIR src into a PCO reference.
- *
- * \param[in] src The nir src.
- * \return The PCO reference.
- */
-static inline pco_ref pco_ref_nir_src(const nir_src *src)
-{
-   return pco_ref_nir_def(src->ssa, false);
 }
 
 /**
@@ -110,7 +112,7 @@ static inline pco_ref pco_ref_nir_def_t(const nir_def *def, trans_ctx *tctx)
    bool is_float = BITSET_TEST(tctx->float_types, def->index);
    bool is_int = BITSET_TEST(tctx->int_types, def->index);
 
-   pco_ref ref = pco_ref_nir_def(def, is_float);
+   pco_ref ref = pco_ref_nir_def(def, is_float, tctx);
 
    if (is_float)
       ref.dtype = PCO_DTYPE_FLOAT;
@@ -1212,6 +1214,44 @@ static pco_instr *trans_load_common_store(trans_ctx *tctx,
       assert(offset < range->count);
 
       pco_ref src = pco_ref_hwreg_vec(range->start + offset, reg_class, chans);
+
+      if (tctx->jt_shared_temps && tctx->stage != MESA_SHADER_COMPUTE &&
+          reg_class == PCO_REG_CLASS_SHARED) {
+         unsigned index = range->start + offset;
+
+         for (unsigned u = 0; u < tctx->jt_ntemps; ++u) {
+            if (tctx->jt_temps[u].index == index &&
+                tctx->jt_temps[u].chans == chans) {
+               tctx->jt_alias[intr->def.index] = tctx->jt_temps[u].ref;
+               return NULL;
+            }
+         }
+
+         pco_block *entry = pco_func_first_block(tctx->func);
+         pco_instr *first = pco_first_instr(entry);
+         pco_builder hb =
+            first ? pco_builder_create(tctx->func, pco_cursor_before_instr(first))
+                  : pco_builder_create(tctx->func,
+                                       pco_cursor_after_block(entry));
+         pco_ref tmp = pco_ref_new_ssa(tctx->func, 32, chans);
+         pco_mbyp(&hb, tmp, src, .rpt = chans);
+
+         if (tctx->jt_ntemps == tctx->jt_temps_cap) {
+            tctx->jt_temps_cap = MAX2(tctx->jt_temps_cap * 2, 8);
+            tctx->jt_temps =
+               reralloc_size(tctx->func, tctx->jt_temps,
+                             tctx->jt_temps_cap * sizeof(*tctx->jt_temps));
+         }
+
+         tctx->jt_temps[tctx->jt_ntemps++] = (struct jt_shared_temp){
+            .index = index,
+            .chans = chans,
+            .ref = tmp,
+         };
+         tctx->jt_alias[intr->def.index] = tmp;
+         return NULL;
+      }
+
       return pco_mbyp(&tctx->b, dest, src, .rpt = chans);
    }
 
@@ -4972,6 +5012,10 @@ pco_trans_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data, void *mem_ctx)
    if (shader->stage == MESA_SHADER_FRAGMENT)
       tctx.olchk = !data->fs.uses.olchk_skip &&
                    !debug_get_bool_option("PCO_JT_NO_OLCHK", false);
+
+   tctx.jt_shared_temps = debug_get_bool_option("PCO_JT_SHARED_TEMPS", false);
+   if (tctx.jt_shared_temps)
+      tctx.jt_alias = rzalloc_array(shader, pco_ref, nir->num_ssa_defs);
 
    nir_foreach_function_with_impl (func, impl, nir) {
       trans_func(&tctx, impl);
