@@ -990,6 +990,12 @@ static pco_instr *trans_blend_srcover(trans_ctx *tctx,
       case 4:
          s2 = pco_zero;
          break;
+      case 5:
+         s2 = pco_ref_hwreg(75, PCO_REG_CLASS_CONST);
+         break;
+      case 6:
+         s2 = pco_one;
+         break;
       default:
          break;
       }
