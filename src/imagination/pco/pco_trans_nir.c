@@ -975,13 +975,31 @@ static pco_instr *trans_blend_srcover(trans_ctx *tctx,
       jt_f16sop(tctx, tpl_ar[0], i0, i1, dst, a, r, g, pco_ref_null());
       pco_pck(&tctx->b, t[3], i0, .pck_fmt = PCO_PCK_FMT_U8888,
               .scale = true);
+      pco_ref s2 = bl;
+      const char *jt_ar_src = getenv("PCO_JT_AR_SRC");
+      switch (jt_ar_src ? atoi(jt_ar_src) : 0) {
+      case 1:
+         s2 = i1;
+         break;
+      case 2:
+         s2 = g;
+         break;
+      case 3:
+         s2 = a;
+         break;
+      case 4:
+         s2 = pco_zero;
+         break;
+      default:
+         break;
+      }
       jt_f16sop(tctx,
                 tpl_ar[1],
                 i0,
                 pco_ref_null(),
                 dst,
                 a,
-                bl,
+                s2,
                 pco_zero,
                 pco_ref_null());
       jt_f16sop(tctx,
