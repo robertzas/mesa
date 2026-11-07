@@ -975,7 +975,9 @@ static pco_instr *trans_blend_srcover(trans_ctx *tctx,
       jt_f16sop(tctx, tpl_ar[0], i0, i1, dst, a, r, g, pco_ref_null());
       pco_pck(&tctx->b, t[3], i0, .pck_fmt = PCO_PCK_FMT_U8888,
               .scale = true);
-      if (debug_get_bool_option("PCO_JT_AR_ONLY1", false))
+      const char *jt_only = getenv("PCO_JT_AR_ONLY1");
+      unsigned only = jt_only ? atoi(jt_only) : 0;
+      if (only == 1)
          return pco_mbyp(&tctx->b, dest, dst, .rpt = 4);
       pco_ref s2 = bl;
       const char *jt_ar_src = getenv("PCO_JT_AR_SRC");
@@ -1010,6 +1012,8 @@ static pco_instr *trans_blend_srcover(trans_ctx *tctx,
                 s2,
                 pco_zero,
                 pco_ref_null());
+      if (only == 2)
+         return pco_mbyp(&tctx->b, dest, dst, .rpt = 4);
       jt_f16sop(tctx,
                 tpl_ar[2],
                 i0,
@@ -1019,6 +1023,8 @@ static pco_instr *trans_blend_srcover(trans_ctx *tctx,
                 i0,
                 pco_zero,
                 pco_ref_null());
+      if (only == 3)
+         return pco_mbyp(&tctx->b, dest, dst, .rpt = 4);
       return jt_f16sop(tctx,
                        tpl_ar[3],
                        dest,
