@@ -1504,36 +1504,42 @@ static pco_instr *trans_load_buffer(trans_ctx *tctx,
                 pco_ref_null(),
                 .s = true);
 
-   pco_ref addr_comps_dyn_off[2];
-   pco_ref_new_ssa_addr_comps(tctx->func, addr_comps_dyn_off);
-
-   pco_ref dyn_off_reg = pco_ref_hwreg(sh_index, PCO_REG_CLASS_SHARED);
-   dyn_off_reg = pco_ref_offset(dyn_off_reg, 3);
-
-   if (is_dynidx) {
-      pco_ref dynidx_dyn_off_reg = pco_ref_new_ssa32(tctx->func);
-      pco_dynidx(&tctx->b,
-                 dynidx_dyn_off_reg,
-                 pco_ref_null(),
-                 dyn_off_reg,
-                 pco_ref_null(),
-                 dynidx_elem,
-                 dynidx_stride);
-
-      dyn_off_reg = dynidx_dyn_off_reg;
-   }
-
-   pco_add64_32(&tctx->b,
-                addr_comps_dyn_off[0],
-                addr_comps_dyn_off[1],
-                addr_comps[0],
-                addr_comps[1],
-                dyn_off_reg,
-                pco_ref_null(),
-                .s = true);
-
    pco_ref addr = pco_ref_new_ssa_addr(tctx->func);
-   pco_vec(&tctx->b, addr, ARRAY_SIZE(addr_comps_dyn_off), addr_comps_dyn_off);
+
+   if (!debug_get_bool_option("PCO_JT_UBO_ONEADD", true)) {
+      pco_ref addr_comps_dyn_off[2];
+      pco_ref_new_ssa_addr_comps(tctx->func, addr_comps_dyn_off);
+
+      pco_ref dyn_off_reg = pco_ref_hwreg(sh_index, PCO_REG_CLASS_SHARED);
+      dyn_off_reg = pco_ref_offset(dyn_off_reg, 3);
+
+      if (is_dynidx) {
+         pco_ref dynidx_dyn_off_reg = pco_ref_new_ssa32(tctx->func);
+         pco_dynidx(&tctx->b,
+                    dynidx_dyn_off_reg,
+                    pco_ref_null(),
+                    dyn_off_reg,
+                    pco_ref_null(),
+                    dynidx_elem,
+                    dynidx_stride);
+
+         dyn_off_reg = dynidx_dyn_off_reg;
+      }
+
+      pco_add64_32(&tctx->b,
+                   addr_comps_dyn_off[0],
+                   addr_comps_dyn_off[1],
+                   addr_comps[0],
+                   addr_comps[1],
+                   dyn_off_reg,
+                   pco_ref_null(),
+                   .s = true);
+
+      pco_vec(&tctx->b, addr, ARRAY_SIZE(addr_comps_dyn_off),
+              addr_comps_dyn_off);
+   } else {
+      pco_vec(&tctx->b, addr, ARRAY_SIZE(addr_comps), addr_comps);
+   }
 
    return pco_ld(&tctx->b,
                  dest,

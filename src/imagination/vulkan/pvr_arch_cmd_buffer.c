@@ -5903,9 +5903,23 @@ static VkResult pvr_setup_descriptor_mappings(
          descriptor_set = desc_state->sets[desc_set];
          assert(descriptor_set);
 
+         struct pvr_buffer_descriptor folded[64];
+         const void *dynamic_data = descriptor_set->dynamic_buffers;
+         const unsigned dyn_desc_count = desc_set_dynamic_range->count / 4;
+
+         if (dyn_desc_count <= ARRAY_SIZE(folded)) {
+            for (unsigned d = 0; d < dyn_desc_count; ++d) {
+               folded[d] = descriptor_set->dynamic_buffers[d];
+               folded[d].addr += folded[d].offset;
+               folded[d].offset = 0;
+            }
+
+            dynamic_data = folded;
+         }
+
          result = pvr_arch_cmd_buffer_upload_general(
             cmd_buffer,
-            descriptor_set->dynamic_buffers,
+            dynamic_data,
             desc_set_dynamic_range->count * sizeof(uint32_t),
             &dynamic_desc_bo);
 
