@@ -968,7 +968,41 @@ static pco_instr *trans_blend_srcover(trans_ctx *tctx,
    for (unsigned u = 0; u < ARRAY_SIZE(t); ++u)
       t[u] = pco_ref_new_ssa32(func);
 
-   if (mode == 2) {
+   if (mode == 2 && debug_get_bool_option("PCO_JT_AR_INTERN", false)) {
+      pco_ref i0 = pco_ref_hwreg(0, PCO_REG_CLASS_INTERN);
+      pco_ref i1 = pco_ref_hwreg(1, PCO_REG_CLASS_INTERN);
+
+      jt_f16sop(tctx, tpl_ar[0], i0, i1, dst, a, r, g, pco_ref_null());
+      pco_pck(&tctx->b, t[3], i0, .pck_fmt = PCO_PCK_FMT_U8888,
+              .scale = true);
+      jt_f16sop(tctx,
+                tpl_ar[1],
+                i0,
+                pco_ref_null(),
+                dst,
+                a,
+                bl,
+                pco_zero,
+                pco_ref_null());
+      jt_f16sop(tctx,
+                tpl_ar[2],
+                i0,
+                pco_ref_null(),
+                t[3],
+                i1,
+                i0,
+                pco_zero,
+                pco_ref_null());
+      return jt_f16sop(tctx,
+                       tpl_ar[3],
+                       dest,
+                       pco_ref_null(),
+                       i0,
+                       a,
+                       pco_ref_null(),
+                       pco_zero,
+                       pco_ref_null());
+   } else if (mode == 2) {
       jt_f16sop(tctx, tpl_ar[0], t[0], t[1], dst, a, r, g, pco_ref_null());
       jt_f16sop(tctx,
                 tpl_ar[1],
