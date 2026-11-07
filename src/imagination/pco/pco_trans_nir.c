@@ -43,6 +43,7 @@ typedef struct _trans_ctx {
       pco_ref ref;
    } *jt_temps;
    unsigned jt_ntemps, jt_temps_cap;
+   unsigned jt_alias_count;
 
    BITSET_WORD *float_types; /** NIR SSA float vars. */
    BITSET_WORD *int_types; /** NIR SSA int vars. */
@@ -90,7 +91,7 @@ static void split_dest_comps(trans_ctx *tctx, pco_instr *instr, pco_ref dest)
 static inline pco_ref pco_ref_nir_def(const nir_def *def, bool is_float,
                                       trans_ctx *tctx)
 {
-   if (tctx->jt_alias && def->index < tctx->shader->nir->num_ssa_defs &&
+   if (tctx->jt_alias && def->index < tctx->jt_alias_count &&
        !pco_ref_is_null(tctx->jt_alias[def->index]))
       return tctx->jt_alias[def->index];
 
@@ -4915,6 +4916,12 @@ static pco_func *trans_func(trans_ctx *tctx, nir_function_impl *impl)
    func->name = ralloc_strdup(func, nfunc->name);
    func->next_ssa = impl->ssa_alloc;
 
+   tctx->jt_ntemps = 0;
+   if (tctx->jt_shared_temps) {
+      tctx->jt_alias = rzalloc_array(NULL, pco_ref, func->next_ssa);
+      tctx->jt_alias_count = func->next_ssa;
+   }
+
    /* TODO: Function parameter support. */
    assert(func->num_params == 0 && func->params == NULL);
 
@@ -5007,15 +5014,12 @@ pco_trans_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data, void *mem_ctx)
       .stage = shader->stage,
       .ftz32b =
          nir_is_rounding_mode_rtz(nir->info.float_controls_execution_mode, 32),
+      .jt_shared_temps = debug_get_bool_option("PCO_JT_SHARED_TEMPS", false),
    };
 
    if (shader->stage == MESA_SHADER_FRAGMENT)
       tctx.olchk = !data->fs.uses.olchk_skip &&
                    !debug_get_bool_option("PCO_JT_NO_OLCHK", false);
-
-   tctx.jt_shared_temps = debug_get_bool_option("PCO_JT_SHARED_TEMPS", false);
-   if (tctx.jt_shared_temps)
-      tctx.jt_alias = rzalloc_array(shader, pco_ref, nir->num_ssa_defs);
 
    nir_foreach_function_with_impl (func, impl, nir) {
       trans_func(&tctx, impl);
