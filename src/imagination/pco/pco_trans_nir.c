@@ -1006,14 +1006,15 @@ static pco_instr *trans_blend_srcover(trans_ctx *tctx,
       default:
          break;
       }
-      bool swap = debug_get_bool_option("PCO_JT_AR_SWAP", false);
+      const char *jt_swap = getenv("PCO_JT_AR_SWAP");
+      unsigned swap = jt_swap ? atoi(jt_swap) : 0;
       jt_f16sop(tctx,
                 tpl_ar[1],
                 i0,
                 pco_ref_null(),
                 dst,
-                swap ? s2 : a,
-                swap ? a : s2,
+                (swap & 1) ? s2 : a,
+                (swap & 1) ? a : s2,
                 pco_zero,
                 pco_ref_null());
       if (only == 2)
@@ -1023,8 +1024,8 @@ static pco_instr *trans_blend_srcover(trans_ctx *tctx,
                 i0,
                 pco_ref_null(),
                 t[3],
-                i1,
-                i0,
+                (swap & 2) ? i0 : i1,
+                (swap & 2) ? i1 : i0,
                 pco_zero,
                 pco_ref_null());
       if (only == 3)
