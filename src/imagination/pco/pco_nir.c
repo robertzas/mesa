@@ -1012,7 +1012,7 @@ static void jt_f16sop_rts(nir_shader *nir,
       } else if (r->alpha.dst_factor == PIPE_BLENDFACTOR_ZERO &&
                  r->rgb.src_factor == PIPE_BLENDFACTOR_SRC_ALPHA &&
                  r->alpha.src_factor == PIPE_BLENDFACTOR_ONE &&
-                 debug_get_bool_option("PCO_JT_F16SOP_AR", false)) {
+                  debug_get_bool_option("PCO_JT_F16SOP_AR", true)) {
          fs->jt_f16sop[rt] = 3;
       } else {
          continue;

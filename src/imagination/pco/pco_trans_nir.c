@@ -968,11 +968,11 @@ static pco_instr *trans_blend_srcover(trans_ctx *tctx,
    for (unsigned u = 0; u < ARRAY_SIZE(t); ++u)
       t[u] = pco_ref_new_ssa32(func);
 
-   if (mode == 2 && debug_get_bool_option("PCO_JT_AR_INTERN", false)) {
+    if (mode == 2 && debug_get_bool_option("PCO_JT_AR_INTERN", true)) {
       pco_ref i0 = pco_ref_hwreg(0, PCO_REG_CLASS_INTERN);
       pco_ref i1 = pco_ref_hwreg(1, PCO_REG_CLASS_INTERN);
-      const char *jt_swap = getenv("PCO_JT_AR_SWAP");
-      unsigned swap = jt_swap ? atoi(jt_swap) : 0;
+       const char *jt_swap = getenv("PCO_JT_AR_SWAP");
+       unsigned swap = jt_swap ? atoi(jt_swap) : 1;
 
       jt_f16sop(tctx, tpl_ar[0], (swap & 4) ? i1 : i0,
                 (swap & 4) ? i0 : i1, dst, a, r, g, pco_ref_null());
