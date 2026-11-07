@@ -970,31 +970,15 @@ static pco_instr *trans_blend_srcover(trans_ctx *tctx,
 
    if (mode == 2) {
       jt_f16sop(tctx, tpl_ar[0], t[0], t[1], dst, a, r, g, pco_ref_null());
-
-      if (debug_get_bool_option("PCO_JT_AR_TMPDEST", true)) {
-         pco_ref tmp = pco_ref_new_ssa32(tctx->func);
-
-         jt_f16sop(tctx,
-                   tpl_ar[1],
-                   t[2],
-                   pco_ref_null(),
-                   tmp,
-                   a,
-                   bl,
-                   pco_zero,
-                   pco_ref_null());
-         pco_mbyp(&tctx->b, dst, tmp);
-      } else {
-         jt_f16sop(tctx,
-                   tpl_ar[1],
-                   t[2],
-                   pco_ref_null(),
-                   dst,
-                   a,
-                   bl,
-                   pco_zero,
-                   pco_ref_null());
-      }
+      jt_f16sop(tctx,
+                tpl_ar[1],
+                t[2],
+                pco_ref_null(),
+                dst,
+                a,
+                bl,
+                pco_zero,
+                pco_ref_null());
    } else if (straight) {
       jt_f16sop(tctx, tpl[2], t[0], t[1], dst, a, r, g, pco_ref_null());
       jt_f16sop(tctx,
