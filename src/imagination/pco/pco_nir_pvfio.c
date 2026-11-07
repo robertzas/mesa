@@ -364,7 +364,7 @@ static bool lower_pfo_store(nir_builder *b,
        if (state->fs->jt_f16sop[rt] == 3) {
           int bbl = debug_get_num_option("PCO_JT_AR_BBL", 0);
           if (bbl) {
-             float bias = nir_imm_float(b, bbl * 0.5f / 255.0f);
+             nir_def *bias = nir_imm_float(b, bbl * 0.5f / 255.0f);
              input = nir_vec4(b,
                               nir_channel(b, input, 0),
                               nir_channel(b, input, 1),
