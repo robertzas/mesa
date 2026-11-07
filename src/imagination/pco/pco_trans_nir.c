@@ -971,11 +971,14 @@ static pco_instr *trans_blend_srcover(trans_ctx *tctx,
    if (mode == 2 && debug_get_bool_option("PCO_JT_AR_INTERN", false)) {
       pco_ref i0 = pco_ref_hwreg(0, PCO_REG_CLASS_INTERN);
       pco_ref i1 = pco_ref_hwreg(1, PCO_REG_CLASS_INTERN);
+      const char *jt_swap = getenv("PCO_JT_AR_SWAP");
+      unsigned swap = jt_swap ? atoi(jt_swap) : 0;
 
-      jt_f16sop(tctx, tpl_ar[0], i0, i1, dst, a, r, g, pco_ref_null());
+      jt_f16sop(tctx, tpl_ar[0], (swap & 4) ? i1 : i0,
+                (swap & 4) ? i0 : i1, dst, a, r, g, pco_ref_null());
       const char *jt_pck = getenv("PCO_JT_PCK");
       unsigned pck = jt_pck ? atoi(jt_pck) : 0;
-      pco_pck(&tctx->b, t[3], i0,
+      pco_pck(&tctx->b, t[3], (swap & 8) ? i1 : i0,
               .pck_fmt = pck >= 2 ? PCO_PCK_FMT_S8888 : PCO_PCK_FMT_U8888,
               .scale = pck == 0 || pck == 2);
       const char *jt_only = getenv("PCO_JT_AR_ONLY1");
@@ -1006,8 +1009,6 @@ static pco_instr *trans_blend_srcover(trans_ctx *tctx,
       default:
          break;
       }
-      const char *jt_swap = getenv("PCO_JT_AR_SWAP");
-      unsigned swap = jt_swap ? atoi(jt_swap) : 0;
       jt_f16sop(tctx,
                 tpl_ar[1],
                 i0,
