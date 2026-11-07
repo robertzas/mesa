@@ -363,15 +363,19 @@ static bool lower_pfo_store(nir_builder *b,
           input = nir_fsat(b, input);
        if (state->fs->jt_f16sop[rt] == 3) {
           int bbl = debug_get_num_option("PCO_JT_AR_BBL", 0);
-          if (bbl)
+          if (bbl) {
+             float bias = nir_imm_float(b, bbl * 0.5f / 255.0f);
              input = nir_vec4(b,
                               nir_channel(b, input, 0),
                               nir_channel(b, input, 1),
-                              nir_fadd(b,
-                                       nir_channel(b, input, 2),
-                                       nir_imm_float(b,
-                                                     bbl * 0.5f / 255.0f)),
+                              nir_fadd(b, nir_channel(b, input, 2), bias),
                               nir_channel(b, input, 3));
+             dst = nir_vec4(b,
+                            nir_channel(b, dst, 0),
+                            nir_channel(b, dst, 1),
+                            nir_fadd(b, nir_channel(b, dst, 2), bias),
+                            nir_channel(b, dst, 3));
+          }
        }
 
       output = nir_blend_srcover_pco(b,
