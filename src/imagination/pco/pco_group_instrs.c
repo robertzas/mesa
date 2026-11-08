@@ -20,6 +20,7 @@
 #include <stdbool.h>
 
 DEBUG_GET_ONCE_BOOL_OPTION(jt_pack_p1, "PCO_JT_PACK_P1", true)
+DEBUG_GET_ONCE_BOOL_OPTION(jt_groups, "PCO_JT_GROUPS", false)
 
 /**
  * \brief Calculates the decode-assist value for an instruction group.
@@ -367,6 +368,20 @@ bool pco_group_instrs(pco_shader *shader)
        * that are a multiple of the icache alignment.
        */
       calc_align_padding(igrp, &offset_bytes);
+
+      if (debug_get_option_jt_groups()) {
+         unsigned n_igrps = 0, n_instrs = 0;
+
+         pco_foreach_igrp_in_func (igrp, func) {
+            ++n_igrps;
+
+            pco_foreach_phase_in_igrp (igrp, p)
+               if (igrp->instrs[p])
+                  ++n_instrs;
+         }
+
+         fprintf(stderr, "pco: %u groups, %u instrs\n", n_igrps, n_instrs);
+      }
    }
 
    shader->is_grouped = true;
