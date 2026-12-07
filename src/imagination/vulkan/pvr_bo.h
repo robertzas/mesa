@@ -132,6 +132,7 @@ struct pvr_bo_cache {
    bool enabled;
    bool lru;
    uint64_t size;
+   uint64_t max_size;
    struct list_head buckets[PVR_BO_CACHE_BUCKETS];
    struct list_head lru_list;
 };
