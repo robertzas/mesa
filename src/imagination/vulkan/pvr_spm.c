@@ -37,6 +37,7 @@
 #include "util/macros.h"
 #include "util/simple_mtx.h"
 #include "util/u_atomic.h"
+#include "util/u_debug.h"
 #include "vk_alloc.h"
 #include "vk_log.h"
 
@@ -47,6 +48,8 @@ struct pvr_spm_scratch_buffer {
    struct pvr_bo *bo;
    uint64_t size;
 };
+
+DEBUG_GET_ONCE_BOOL_OPTION(jt_spm_reuse, "PVR_JT_SPM_REUSE", true)
 
 void pvr_spm_init_scratch_buffer_store(struct pvr_device *device)
 {
@@ -186,7 +189,9 @@ VkResult pvr_spm_scratch_buffer_get_buffer(
     * framebuffers as the scratch buffer is only used during PRs and only one PR
     * can ever be executed at any one time.
     */
-   if (store->head_ref && store->head_ref->size == size) {
+   if (store->head_ref &&
+       (store->head_ref->size == size ||
+        (debug_get_option_jt_spm_reuse() && store->head_ref->size > size))) {
       buffer = store->head_ref;
    } else {
       VkResult result;
