@@ -53,6 +53,7 @@ struct pvr_bo {
     * freeing it.
     */
    struct list_head link;
+   struct list_head lru_link;
 
    struct pvr_winsys_bo *bo;
    struct pvr_winsys_vma *vma;
@@ -129,8 +130,10 @@ struct pvr_suballoc_bo {
 struct pvr_bo_cache {
    simple_mtx_t mtx;
    bool enabled;
+   bool lru;
    uint64_t size;
    struct list_head buckets[PVR_BO_CACHE_BUCKETS];
+   struct list_head lru_list;
 };
 
 void pvr_bo_cache_init(struct pvr_bo_cache *cache);

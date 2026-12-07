@@ -323,6 +323,9 @@ static inline void pvr_bo_free_bo(const struct pvr_device *const device,
 }
 
 DEBUG_GET_ONCE_BOOL_OPTION(jt_bo_cache, "PVR_JT_BO_CACHE", true)
+DEBUG_GET_ONCE_BOOL_OPTION(jt_bo_lru, "PVR_JT_BO_LRU", true)
+
+static void pvr_bo_destroy(struct pvr_device *device, struct pvr_bo *pvr_bo);
 
 #define PVR_BO_CACHE_MAX_BO_SIZE (4096ULL << (PVR_BO_CACHE_BUCKETS - 1U))
 #define PVR_BO_CACHE_MAX_SIZE (8ULL * 1024ULL * 1024ULL)
@@ -337,9 +340,11 @@ void pvr_bo_cache_init(struct pvr_bo_cache *cache)
 {
    simple_mtx_init(&cache->mtx, mtx_plain);
    cache->enabled = debug_get_option_jt_bo_cache();
+   cache->lru = debug_get_option_jt_bo_lru();
    cache->size = 0;
    for (uint32_t i = 0; i < PVR_BO_CACHE_BUCKETS; i++)
       list_inithead(&cache->buckets[i]);
+   list_inithead(&cache->lru_list);
 }
 
 static struct pvr_bo *pvr_bo_cache_get(struct pvr_device *device,
@@ -364,6 +369,7 @@ static struct pvr_bo *pvr_bo_cache_get(struct pvr_device *device,
           pvr_bo->vma->heap == heap &&
           !(pvr_bo->vma->dev_addr.addr & align_mask)) {
          list_del(&pvr_bo->link);
+         list_del(&pvr_bo->lru_link);
          cache->size -= size;
          found = pvr_bo;
          break;
@@ -380,6 +386,7 @@ static struct pvr_bo *pvr_bo_cache_get(struct pvr_device *device,
 static bool pvr_bo_cache_put(struct pvr_device *device, struct pvr_bo *pvr_bo)
 {
    struct pvr_bo_cache *cache = &device->bo_cache;
+   struct list_head evicted;
    bool cached = false;
 
    if (!cache->enabled || pvr_bo->alloc_size > PVR_BO_CACHE_MAX_BO_SIZE ||
@@ -388,14 +395,34 @@ static bool pvr_bo_cache_put(struct pvr_device *device, struct pvr_bo *pvr_bo)
       return false;
    }
 
+   list_inithead(&evicted);
+
    simple_mtx_lock(&cache->mtx);
+   while (cache->lru &&
+          cache->size + pvr_bo->alloc_size > PVR_BO_CACHE_MAX_SIZE &&
+          !list_is_empty(&cache->lru_list)) {
+      struct pvr_bo *oldest =
+         list_last_entry(&cache->lru_list, struct pvr_bo, lru_link);
+
+      list_del(&oldest->lru_link);
+      list_del(&oldest->link);
+      cache->size -= oldest->alloc_size;
+      list_add(&oldest->link, &evicted);
+   }
+
    if (cache->size + pvr_bo->alloc_size <= PVR_BO_CACHE_MAX_SIZE) {
       list_add(&pvr_bo->link,
                &cache->buckets[pvr_bo_cache_bucket(pvr_bo->alloc_size)]);
+      list_add(&pvr_bo->lru_link, &cache->lru_list);
       cache->size += pvr_bo->alloc_size;
       cached = true;
    }
    simple_mtx_unlock(&cache->mtx);
+
+   list_for_each_entry_safe (struct pvr_bo, old, &evicted, link) {
+      list_del(&old->link);
+      pvr_bo_destroy(device, old);
+   }
 
    return cached;
 }
