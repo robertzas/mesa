@@ -132,7 +132,7 @@ struct pvr_device {
       simple_mtx_t mtx;
       uint32_t max;
       uint32_t count;
-      struct pvr_rt_dataset *entries[16];
+      struct pvr_rt_dataset *entries[64];
    } rt_cache;
 
    struct pvr_bo *robustness_buffer;

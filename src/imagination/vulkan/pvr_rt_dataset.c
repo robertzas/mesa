@@ -15,7 +15,7 @@
 #include "util/simple_mtx.h"
 #include "util/u_debug.h"
 
-DEBUG_GET_ONCE_NUM_OPTION(jt_rt_cache, "PVR_JT_RT_CACHE", 8)
+DEBUG_GET_ONCE_NUM_OPTION(jt_rt_cache, "PVR_JT_RT_CACHE", 32)
 
 static void pvr_rt_rgn_headers_data_fini(struct pvr_rt_dataset *rt_dataset)
 {
