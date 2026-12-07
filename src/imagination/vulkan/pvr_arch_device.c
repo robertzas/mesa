@@ -745,6 +745,7 @@ VkResult PVR_PER_ARCH(create_device)(struct pvr_physical_device *pdevice,
 
    pvr_bo_cache_init(&device->bo_cache);
    pvr_eot_cache_init(&device->eot_cache);
+   pvr_rt_cache_init(device);
 
    result = pvr_bo_store_create(device);
    if (result != VK_SUCCESS)
@@ -906,6 +907,7 @@ err_dec_device_count:
    pvr_bo_suballocator_fini(&device->suballoc_pds);
    pvr_bo_suballocator_fini(&device->suballoc_general);
 
+   pvr_rt_cache_finish(device);
    pvr_eot_cache_finish(&device->eot_cache);
    pvr_bo_cache_finish(device);
    pvr_bo_store_destroy(device);
@@ -946,6 +948,7 @@ void PVR_PER_ARCH(destroy_device)(struct pvr_device *device,
    simple_mtx_destroy(&device->rs_mtx);
 
    pvr_device_dummy_rt_finish(device);
+   pvr_rt_cache_finish(device);
    pvr_arch_border_color_table_finish(device);
    pvr_robustness_buffer_finish(device);
    pvr_spm_finish_scratch_buffer_store(device);

@@ -41,6 +41,7 @@ struct pvr_device_static_clear_state;
 struct pvr_instance;
 struct pvr_queue;
 struct pvr_render_target;
+struct pvr_rt_dataset;
 
 struct pvr_compute_query_shader {
    struct pvr_suballoc_bo *usc_bo;
@@ -126,6 +127,13 @@ struct pvr_device {
    struct pvr_bo_store *bo_store;
    struct pvr_bo_cache bo_cache;
    struct pvr_eot_cache eot_cache;
+
+   struct {
+      simple_mtx_t mtx;
+      uint32_t max;
+      uint32_t count;
+      struct pvr_rt_dataset *entries[16];
+   } rt_cache;
 
    struct pvr_bo *robustness_buffer;
 
