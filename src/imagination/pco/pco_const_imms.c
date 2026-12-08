@@ -14,6 +14,7 @@
 #include "pco_builder.h"
 #include "pco_internal.h"
 #include "util/macros.h"
+#include "util/u_debug.h"
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -169,6 +170,44 @@ inline static const struct const_reg_def *constreg_lookup(uint32_t imm)
  * \param[in,out] shader PCO shader.
  * \return True if the pass made progress.
  */
+DEBUG_GET_ONCE_BOOL_OPTION(jt_negimm, "PCO_JT_NEGIMM", true)
+
+static bool jt_negimm_uses_ok(pco_func *func, pco_ref dest)
+{
+   pco_foreach_instr_in_func (instr, func) {
+      pco_foreach_instr_src (psrc, instr) {
+         if (!pco_ref_is_ssa(*psrc) || psrc->val != dest.val)
+            continue;
+
+         if (instr->op != PCO_OP_FADD && instr->op != PCO_OP_FMUL &&
+             instr->op != PCO_OP_FMAD)
+            return false;
+      }
+   }
+
+   return true;
+}
+
+static const struct const_reg_def *jt_negimm_lookup(pco_func *func,
+                                                    pco_instr *instr)
+{
+   uint32_t imm = pco_ref_get_imm(instr->src[0]);
+   uint32_t exp = (imm >> 23) & 0xff;
+
+   if (!debug_get_option_jt_negimm() || !(imm & 0x80000000) || !exp || exp == 0xff)
+      return NULL;
+
+   const struct const_reg_def *def = constreg_lookup(imm & 0x7fffffff);
+   if (!def || def->flr || def->neg)
+      return NULL;
+
+   if (!pco_ref_is_ssa(instr->dest[0]) ||
+       !jt_negimm_uses_ok(func, instr->dest[0]))
+      return NULL;
+
+   return def;
+}
+
 bool pco_const_imms(pco_shader *shader)
 {
    bool progress = false;
@@ -180,6 +219,12 @@ bool pco_const_imms(pco_shader *shader)
 
          const struct const_reg_def *const_reg_def =
             constreg_lookup(pco_ref_get_imm(instr->src[0]));
+         bool jt_neg = false;
+
+         if (!const_reg_def) {
+            const_reg_def = jt_negimm_lookup(func, instr);
+            jt_neg = !!const_reg_def;
+         }
 
          if (!const_reg_def)
             continue;
@@ -191,7 +236,9 @@ bool pco_const_imms(pco_shader *shader)
          pco_ref const_reg =
             pco_ref_hwreg(const_reg_def->idx, PCO_REG_CLASS_CONST);
 
-         if (!const_reg_def->flr && !const_reg_def->neg) {
+         if (jt_neg) {
+            pco_fneg(&b, dest, const_reg);
+         } else if (!const_reg_def->flr && !const_reg_def->neg) {
             pco_mov(&b, dest, const_reg);
          } else if (!const_reg_def->flr && const_reg_def->neg) {
             pco_fneg(&b, dest, const_reg);
