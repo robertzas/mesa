@@ -133,6 +133,7 @@ typedef struct _pco_fs_data {
    bool ms_trivial;
    bool sample_check;
    bool unwritten_outputs;
+   bool jt_preamble;
 } pco_fs_data;
 
 /** PCO compute shader-specific data. */

@@ -1485,3 +1485,159 @@ void pco_postprocess_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
       nir_print_shader(nir, pco_debug_out);
    }
 }
+
+static void jt_preamble_def_size(nir_def *def,
+                                 unsigned *size,
+                                 unsigned *align,
+                                 nir_preamble_class *class_)
+{
+   *size = def->num_components * DIV_ROUND_UP(def->bit_size, 32);
+   *align = 1;
+   *class_ = nir_preamble_class_general;
+}
+
+static float jt_preamble_instr_cost(nir_instr *instr, const void *data)
+{
+   if (instr->type != nir_instr_type_alu)
+      return 0.0f;
+
+   switch (nir_instr_as_alu(instr)->op) {
+   case nir_op_mov:
+   case nir_op_fneg:
+   case nir_op_fabs:
+   case nir_op_vec2:
+   case nir_op_vec3:
+   case nir_op_vec4:
+      return 0.0f;
+
+   case nir_op_frcp:
+   case nir_op_frsq:
+   case nir_op_fsqrt:
+   case nir_op_flog2:
+   case nir_op_fexp2:
+   case nir_op_fsin:
+   case nir_op_fcos:
+      return 2.0f;
+
+   default:
+      return 1.0f;
+   }
+}
+
+static float jt_preamble_rewrite_cost(nir_def *def, const void *data)
+{
+   return 0.5f * def->num_components;
+}
+
+static bool jt_preamble_avoid(const nir_instr *instr, const void *data)
+{
+   if (instr->type != nir_instr_type_alu)
+      return true;
+
+   nir_def *def = nir_instr_def((nir_instr *)instr);
+   return !def || def->bit_size != 32;
+}
+
+static bool jt_preamble_ok(nir_function_impl *impl)
+{
+   nir_foreach_block (block, impl) {
+      nir_foreach_instr (instr, block) {
+         switch (instr->type) {
+         case nir_instr_type_alu:
+         case nir_instr_type_load_const:
+         case nir_instr_type_undef:
+            break;
+
+         case nir_instr_type_intrinsic:
+            switch (nir_instr_as_intrinsic(instr)->intrinsic) {
+            case nir_intrinsic_load_push_constant:
+            case nir_intrinsic_load_ubo:
+            case nir_intrinsic_load_preamble:
+            case nir_intrinsic_store_preamble:
+               break;
+            default:
+               return false;
+            }
+            break;
+
+         default:
+            return false;
+         }
+      }
+   }
+
+   return true;
+}
+
+bool pco_jt_opt_preamble(nir_shader *nir, pco_data *data)
+{
+   bool enabled = debug_get_bool_option("PVR_JT_PREAMBLE", true);
+
+   if (!enabled || nir->info.stage != MESA_SHADER_FRAGMENT ||
+       nir->info.internal || data->common.uses.preamble ||
+       nir_shader_get_entrypoint(nir)->preamble)
+      return false;
+
+   unsigned max = debug_get_num_option("PVR_JT_PREAMBLE_MAX", 16);
+   if (!max)
+      return false;
+
+   nir_shader *tmp = nir_shader_clone(ralloc_parent(nir), nir);
+   nir_function_impl *entry = nir_shader_get_entrypoint(tmp);
+
+   const nir_opt_preamble_options options = {
+      .drawid_uniform = false,
+      .subgroup_size_uniform = true,
+      .def_size = jt_preamble_def_size,
+      .preamble_storage_size = {
+         [nir_preamble_class_general] = max,
+         [nir_preamble_class_image] = 0,
+         [nir_preamble_class_sampler] = 0,
+      },
+      .instr_cost_cb = jt_preamble_instr_cost,
+      .rewrite_cost_cb = jt_preamble_rewrite_cost,
+      .avoid_instr_cb = jt_preamble_avoid,
+   };
+
+   unsigned size[nir_preamble_num_classes] = { 0 };
+   bool progress = nir_opt_preamble(tmp, &options, size);
+   nir_function_impl *pre =
+      entry->preamble ? entry->preamble->impl : NULL;
+
+   unsigned alu_count = 0;
+   if (pre) {
+      nir_foreach_block (block, pre) {
+         nir_foreach_instr (instr, block) {
+            if (instr->type == nir_instr_type_alu &&
+                jt_preamble_instr_cost(instr, NULL) > 0.0f)
+               alu_count++;
+         }
+      }
+   }
+
+   if (!progress || !size[nir_preamble_class_general] || !pre ||
+       !jt_preamble_ok(pre) ||
+       alu_count < debug_get_num_option("PVR_JT_PREAMBLE_MIN", 6)) {
+      ralloc_free(tmp);
+      return false;
+   }
+
+   NIR_PASS(_, tmp, nir_opt_dce);
+   nir_shader_replace(nir, tmp);
+
+   data->common.uses.preamble = true;
+   data->common.preamble = (pco_range){
+      .start = data->common.shareds,
+      .count = size[nir_preamble_class_general],
+   };
+   data->common.shareds += size[nir_preamble_class_general];
+   data->fs.jt_preamble = true;
+
+   if (debug_get_bool_option("PVR_JT_SHDBG", false))
+      mesa_logi("jtpre size %u base %u alu %u",
+                data->common.preamble.count,
+                data->common.preamble.start,
+                alu_count);
+
+   return true;
+}

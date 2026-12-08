@@ -2855,7 +2855,7 @@ trans_preamble(trans_ctx *tctx,
    unsigned chans = is_load ? pco_ref_get_chans(dest) : pco_ref_get_chans(src);
 
    /* Internal/pre-compiled shaders use preamble in a different manner. */
-   assert(((base + chans) <= common->preamble.count) ||
+   assert(((nir_intrinsic_base(intr) + chans) <= common->preamble.count) ||
           (!common->preamble.count && tctx->shader->is_internal));
 
    pco_ref reg = pco_ref_hwreg_vec(base, PCO_REG_CLASS_SHARED, chans);
@@ -5022,7 +5022,11 @@ pco_trans_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data, void *mem_ctx)
                    !debug_get_bool_option("PCO_JT_NO_OLCHK", false);
 
    nir_foreach_function_with_impl (func, impl, nir) {
+      bool olchk = tctx.olchk;
+      if (func->is_preamble)
+         tctx.olchk = false;
       trans_func(&tctx, impl);
+      tctx.olchk = olchk;
    }
 
    if (pco_should_print_shader(shader))

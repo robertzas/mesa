@@ -2744,7 +2744,8 @@ pvr_jt_gfx_pipeline_hash(struct pvr_device *device,
    static const char *const opts[] = {
       "PCO_DEBUG",          "PCO_SKIP_PASSES",   "PVR_DEBUG",
       "PCO_JT_PIXOUT_PROP", "PCO_JT_UBO_PROMOTE", "PCO_JT_NO_OLCHK",
-      "PCO_JT_F16SOP",      "PCO_JT_F16SOP_SAT",
+      "PCO_JT_F16SOP",      "PCO_JT_F16SOP_SAT", "PVR_JT_PREAMBLE",
+      "PVR_JT_PREAMBLE_MAX", "PVR_JT_PREAMBLE_MIN",
    };
    const uint32_t version = 1;
    struct mesa_blake3 ctx;
@@ -3203,6 +3204,9 @@ pvr_graphics_pipeline_compile(struct pvr_device *const device,
                                   pCreateInfo,
                                   layout,
                                   &mrt_setup);
+
+      if (stage == MESA_SHADER_FRAGMENT)
+         pco_jt_opt_preamble(nir_shaders[stage], &shader_data[stage]);
    }
 
    if (!pCreateInfo->renderPass)
