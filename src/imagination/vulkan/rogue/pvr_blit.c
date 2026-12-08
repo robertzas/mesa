@@ -1572,6 +1572,8 @@ void pvr_rogue_CmdUpdateBuffer(VkCommandBuffer commandBuffer,
                               false);
 }
 
+DEBUG_GET_ONCE_BOOL_OPTION(jt_drawchk_blit, "PVR_JT_DRAWCHK", false)
+
 void pvr_rogue_CmdCopyBuffer2(VkCommandBuffer commandBuffer,
                               const VkCopyBufferInfo2 *pCopyBufferInfo)
 {
@@ -1584,6 +1586,16 @@ void pvr_rogue_CmdCopyBuffer2(VkCommandBuffer commandBuffer,
    PVR_TRACE_BEGIN_TRANSFER(cmd_buffer, PVR_TRANSFER_OP_COPY_BUFFER);
 
    for (uint32_t i = 0; i < pCopyBufferInfo->regionCount; i++) {
+      if (debug_get_option_jt_drawchk_blit()) {
+         mesa_logi("drawchk xfer cmd=%p dst=%" PRIx64 " size=%" PRIu64,
+                   (void *)cmd_buffer,
+                   dst->dev_addr.addr + pCopyBufferInfo->pRegions[i].dstOffset,
+                   (uint64_t)pCopyBufferInfo->pRegions[i].size);
+         PVR_PER_ARCH(jt_copy_note)(&cmd_buffer->vk, src,
+                                    pCopyBufferInfo->pRegions[i].srcOffset, dst,
+                                    pCopyBufferInfo->pRegions[i].dstOffset,
+                                    pCopyBufferInfo->pRegions[i].size);
+      }
       const VkResult result =
          pvr_cmd_copy_buffer_region(cmd_buffer,
                                     src->dev_addr,

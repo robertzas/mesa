@@ -683,6 +683,22 @@ VkResult PVR_PER_ARCH(cmd_buffer_add_transfer_cmd)(
    struct pvr_cmd_buffer *cmd_buffer,
    struct pvr_transfer_cmd *transfer_cmd);
 
+void PVR_PER_ARCH(jt_drawchk_submit)(struct vk_command_buffer *const *cmds,
+                                     uint32_t count);
+
+void PVR_PER_ARCH(jt_copy_note)(const void *cmd,
+                                const struct pvr_buffer *src,
+                                uint64_t src_offset,
+                                const struct pvr_buffer *dst,
+                                uint64_t dst_offset,
+                                uint64_t size);
+
+bool PVR_PER_ARCH(jt_copy_pending)(struct vk_command_buffer *const *cmds,
+                                   uint32_t count);
+
+void PVR_PER_ARCH(jt_copy_verify)(struct vk_command_buffer *const *cmds,
+                                  uint32_t count);
+
 #   define pvr_arch_cmd_buffer_add_transfer_cmd \
       PVR_PER_ARCH(cmd_buffer_add_transfer_cmd)
 

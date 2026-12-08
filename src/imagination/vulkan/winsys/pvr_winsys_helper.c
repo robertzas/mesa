@@ -35,7 +35,9 @@
 #include "pvr_winsys.h"
 #include "pvr_winsys_helper.h"
 #include "pvr_ycbcr.h"
+#include "util/log.h"
 #include "util/u_atomic.h"
+#include "util/u_debug.h"
 #include "vk_log.h"
 
 #include "pdsc/pdsc.h"
@@ -90,6 +92,8 @@ bool pvr_winsys_helper_winsys_heap_finish(struct pvr_winsys_heap *const heap)
    return true;
 }
 
+DEBUG_GET_ONCE_BOOL_OPTION(jt_vmalog, "PVR_JT_VMALOG", false)
+
 VkResult pvr_winsys_helper_heap_alloc(struct pvr_winsys_heap *const heap,
                                       uint64_t size,
                                       uint64_t alignment,
@@ -122,6 +126,9 @@ VkResult pvr_winsys_helper_heap_alloc(struct pvr_winsys_heap *const heap,
 
    p_atomic_inc(&heap->ref_count);
 
+   if (debug_get_option_jt_vmalog())
+      mesa_logi("vma+ %" PRIx64 " %" PRIx64, vma.dev_addr.addr, size);
+
    *vma_out = vma;
 
    return VK_SUCCESS;
@@ -137,6 +144,9 @@ void pvr_winsys_helper_heap_free(struct pvr_winsys_vma *const vma)
    pthread_mutex_lock(&heap->lock);
    util_vma_heap_free(&heap->vma_heap, vma->dev_addr.addr, vma->size);
    pthread_mutex_unlock(&heap->lock);
+
+   if (debug_get_option_jt_vmalog())
+      mesa_logi("vma- %" PRIx64 " %" PRIx64, vma->dev_addr.addr, vma->size);
 
    p_atomic_dec(&heap->ref_count);
 }

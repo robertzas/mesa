@@ -9280,6 +9280,252 @@ static void pvr_emit_vdm_index_list(struct pvr_cmd_buffer *cmd_buffer,
    pvr_csb_clear_relocation_mark(csb);
 }
 
+DEBUG_GET_ONCE_BOOL_OPTION(jt_drawchk, "PVR_JT_DRAWCHK", false)
+
+static struct {
+   const void *cmd;
+   const uint8_t *p;
+   uint32_t count;
+   uint32_t isz;
+   uint32_t hi;
+   uint64_t ib;
+   uint32_t age;
+} jt_ring[64];
+static unsigned jt_ring_n;
+static simple_mtx_t jt_ring_lock = SIMPLE_MTX_INITIALIZER;
+
+static uint32_t jt_max_index(const uint8_t *p, uint32_t count, uint32_t isz)
+{
+   uint32_t hi = 0;
+   for (uint32_t i = 0; i < count; i++) {
+      uint32_t v = isz == 4 ? ((const uint32_t *)p)[i]
+                 : isz == 2 ? ((const uint16_t *)p)[i]
+                            : p[i];
+      hi = MAX2(hi, v);
+   }
+   return hi;
+}
+
+static struct {
+   const void *cmd;
+   const uint8_t *src;
+   const uint8_t *dst;
+   uint64_t size;
+   uint64_t dst_addr;
+   uint64_t src_addr;
+} jt_copies[256];
+static unsigned jt_copies_n;
+
+static const uint8_t *jt_buffer_map(const struct pvr_buffer *buf, uint64_t offset)
+{
+   if (!buf->vma || !buf->vma->bo || !buf->vma->bo->map)
+      return NULL;
+   return (const uint8_t *)buf->vma->bo->map + buf->vma->bo_offset + offset;
+}
+
+void PVR_PER_ARCH(jt_copy_note)(const void *cmd,
+                                const struct pvr_buffer *src,
+                                uint64_t src_offset,
+                                const struct pvr_buffer *dst,
+                                uint64_t dst_offset,
+                                uint64_t size)
+{
+   const uint8_t *s = jt_buffer_map(src, src_offset);
+   const uint8_t *d = jt_buffer_map(dst, dst_offset);
+
+   if (!s || !d) {
+      mesa_logi("drawchk copy-unmapped src=%d dst=%d", !!s, !!d);
+      return;
+   }
+
+   simple_mtx_lock(&jt_ring_lock);
+   jt_copies[jt_copies_n++ % ARRAY_SIZE(jt_copies)] = (__typeof__(jt_copies[0])){
+      cmd, s, d, size, dst->dev_addr.addr + dst_offset, src->dev_addr.addr + src_offset,
+   };
+   simple_mtx_unlock(&jt_ring_lock);
+}
+
+bool PVR_PER_ARCH(jt_copy_pending)(struct vk_command_buffer *const *cmds,
+                                   uint32_t count)
+{
+   if (!debug_get_option_jt_drawchk())
+      return false;
+
+   for (unsigned i = 0; i < ARRAY_SIZE(jt_copies); i++) {
+      for (uint32_t c = 0; c < count; c++) {
+         if (jt_copies[i].src && jt_copies[i].cmd == cmds[c])
+            return true;
+      }
+   }
+   return false;
+}
+
+void PVR_PER_ARCH(jt_copy_verify)(struct vk_command_buffer *const *cmds,
+                                  uint32_t count)
+{
+   simple_mtx_lock(&jt_ring_lock);
+   for (unsigned i = 0; i < ARRAY_SIZE(jt_copies); i++) {
+      if (!jt_copies[i].src)
+         continue;
+      for (uint32_t c = 0; c < count; c++) {
+         uint64_t first = UINT64_MAX, last = 0, bad = 0;
+
+         if (jt_copies[i].cmd != cmds[c])
+            continue;
+         for (uint64_t b = 0; b < jt_copies[i].size; b++) {
+            if (jt_copies[i].src[b] != jt_copies[i].dst[b]) {
+               first = MIN2(first, b);
+               last = b;
+               bad++;
+            }
+         }
+         mesa_logi("drawchk copy-verify src=%" PRIx64 " dst=%" PRIx64 " size=%" PRIu64
+                   " bad=%" PRIu64 " first=%" PRId64 " last=%" PRId64,
+                   jt_copies[i].src_addr, jt_copies[i].dst_addr, jt_copies[i].size,
+                   bad, bad ? (int64_t)first : -1, bad ? (int64_t)last : -1);
+         jt_copies[i].src = NULL;
+         break;
+      }
+   }
+   simple_mtx_unlock(&jt_ring_lock);
+}
+
+void PVR_PER_ARCH(jt_drawchk_submit)(struct vk_command_buffer *const *cmds,
+                                     uint32_t count)
+{
+   if (!debug_get_option_jt_drawchk())
+      return;
+
+   simple_mtx_lock(&jt_ring_lock);
+   for (unsigned i = 0; i < ARRAY_SIZE(jt_ring); i++) {
+      if (!jt_ring[i].p)
+         continue;
+      if (jt_ring[i].age && ++jt_ring[i].age > 6) {
+         mesa_logi("drawchk late ib=%" PRIx64 " cnt=%u rec_max=%x late_max=%x",
+                   jt_ring[i].ib, jt_ring[i].count, jt_ring[i].hi,
+                   jt_max_index(jt_ring[i].p, jt_ring[i].count, jt_ring[i].isz));
+         jt_ring[i].p = NULL;
+         continue;
+      }
+      for (uint32_t c = 0; c < count; c++) {
+         if (jt_ring[i].cmd != cmds[c])
+            continue;
+         mesa_logi("drawchk submit ib=%" PRIx64 " cnt=%u rec_max=%x sub_max=%x",
+                   jt_ring[i].ib, jt_ring[i].count, jt_ring[i].hi,
+                   jt_max_index(jt_ring[i].p, jt_ring[i].count, jt_ring[i].isz));
+         jt_ring[i].age = 1;
+         break;
+      }
+   }
+   simple_mtx_unlock(&jt_ring_lock);
+}
+
+static void pvr_jt_drawchk(struct pvr_cmd_buffer *cmd_buffer,
+                           bool indexed,
+                           uint32_t count,
+                           uint32_t first,
+                           int32_t vertex_offset,
+                           uint32_t instance_count,
+                           uint32_t first_instance)
+{
+   struct pvr_cmd_buffer_state *state = &cmd_buffer->state;
+   const struct vk_dynamic_graphics_state *dyn =
+      &cmd_buffer->vk.dynamic_graphics_state;
+   int64_t min_v = 0, max_v = 0;
+   uint32_t restart_hits = 0;
+   uint32_t type = 0;
+
+   if (indexed) {
+      const struct pvr_buffer *ib = state->index_buffer_binding.buffer;
+      const uint32_t isz = vk_index_type_to_bytes(state->index_buffer_binding.type);
+      const uint64_t avail = ib ? ib->vk.size - state->index_buffer_binding.offset : 0;
+      const uint32_t restart = vk_index_to_restart(state->index_buffer_binding.type);
+      const bool use_restart = dyn->ia.primitive_restart_enable;
+      uint32_t lo = UINT32_MAX, hi = 0;
+
+      type = state->index_buffer_binding.type;
+      if ((uint64_t)(first + (uint64_t)count) * isz > avail)
+         mesa_logi("drawchk ib-oob first=%u cnt=%u isz=%u avail=%" PRIu64,
+                   first, count, isz, avail);
+
+      if (!ib) {
+         mesa_logi("drawchk ib-null");
+         return;
+      }
+      if (!ib->vma || !ib->vma->bo || !ib->vma->bo->map) {
+         mesa_logi("drawchk ib-unmapped addr=%" PRIx64, ib->dev_addr.addr);
+         return;
+      }
+
+      const uint8_t *p = (const uint8_t *)ib->vma->bo->map + ib->vma->bo_offset +
+                         state->index_buffer_binding.offset + (uint64_t)first * isz;
+      for (uint32_t i = 0; i < count && (uint64_t)(first + i + 1) * isz <= avail; i++) {
+         uint32_t v = isz == 4 ? ((const uint32_t *)p)[i]
+                    : isz == 2 ? ((const uint16_t *)p)[i]
+                               : p[i];
+         if (v == restart) {
+            restart_hits++;
+            if (use_restart)
+               continue;
+         }
+         lo = MIN2(lo, v);
+         hi = MAX2(hi, v);
+      }
+      if (lo > hi)
+         return;
+      min_v = (int64_t)lo + vertex_offset;
+      max_v = (int64_t)hi + vertex_offset;
+      if (restart_hits && !use_restart || hi > 0xffff00) {
+         char s[160];
+         int n = 0;
+         for (uint32_t i = 0; i < MIN2(count, 24) && n < 150; i++) {
+            uint32_t v = isz == 4 ? ((const uint32_t *)p)[i]
+                       : isz == 2 ? ((const uint16_t *)p)[i]
+                                  : p[i];
+            n += snprintf(s + n, sizeof(s) - n, "%x,", v);
+         }
+         simple_mtx_lock(&jt_ring_lock);
+         jt_ring[jt_ring_n++ % ARRAY_SIZE(jt_ring)] = (__typeof__(jt_ring[0])){
+            &cmd_buffer->vk, p, count, isz, hi,
+            ib->dev_addr.addr + state->index_buffer_binding.offset + (uint64_t)first * isz, 0,
+         };
+         simple_mtx_unlock(&jt_ring_lock);
+         mesa_logi("drawchk restart-value cmd=%p hits=%u type=%u topo=%u en=%u cnt=%u ib=%" PRIx64 " idx=%s",
+                   (void *)cmd_buffer, restart_hits, type, dyn->ia.primitive_topology, use_restart, count,
+                   ib->dev_addr.addr + state->index_buffer_binding.offset + (uint64_t)first * isz, s);
+      }
+   } else {
+      if (!count)
+         return;
+      min_v = first;
+      max_v = (int64_t)first + count - 1;
+   }
+
+   u_foreach_bit (b, dyn->vi_bindings_valid) {
+      const struct pvr_vertex_binding *vb = &state->vertex_bindings[b];
+      const uint32_t stride = dyn->vi_binding_strides[b];
+      const bool per_instance =
+         dyn->vi && dyn->vi->bindings[b].input_rate == VK_VERTEX_INPUT_RATE_INSTANCE;
+      int64_t lo = per_instance ? first_instance : min_v;
+      int64_t hi = per_instance ? (int64_t)first_instance + instance_count - 1 : max_v;
+      uint64_t avail;
+
+      if (!vb->buffer) {
+         mesa_logi("drawchk vb%u null", b);
+         continue;
+      }
+      avail = vb->buffer->vk.size - vb->offset;
+      if (lo < 0 || (uint64_t)hi * stride + stride > avail + stride)
+         mesa_logi("drawchk vb-oob b=%u idx=%d first=%u cnt=%u vo=%d min=%" PRId64
+                   " max=%" PRId64 " stride=%u avail=%" PRIu64 " base=%" PRIx64
+                   " type=%u restart=%u inst=%u",
+                   b, indexed, first, count,
+                   vertex_offset, lo, hi, stride, avail,
+                   vb->buffer->dev_addr.addr + vb->offset, type, restart_hits,
+                   instance_count);
+   }
+}
+
 void PVR_PER_ARCH(CmdDraw)(VkCommandBuffer commandBuffer,
                            uint32_t vertexCount,
                            uint32_t instanceCount,
@@ -9306,6 +9552,10 @@ void PVR_PER_ARCH(CmdDraw)(VkCommandBuffer commandBuffer,
    result = pvr_validate_draw_state(cmd_buffer);
    if (result != VK_SUCCESS)
       goto end_cmd_draw;
+
+   if (debug_get_option_jt_drawchk())
+      pvr_jt_drawchk(cmd_buffer, false, vertexCount, firstVertex, 0,
+                     instanceCount, firstInstance);
 
    /* Write the VDM control stream for the primitive. */
    pvr_emit_vdm_index_list(cmd_buffer,
@@ -9352,6 +9602,10 @@ void PVR_PER_ARCH(CmdDrawIndexed)(VkCommandBuffer commandBuffer,
    result = pvr_validate_draw_state(cmd_buffer);
    if (result != VK_SUCCESS)
       goto end_cmd_draw_indexed;
+
+   if (debug_get_option_jt_drawchk())
+      pvr_jt_drawchk(cmd_buffer, true, indexCount, firstIndex, vertexOffset,
+                     instanceCount, firstInstance);
 
    /* Write the VDM control stream for the primitive. */
    pvr_emit_vdm_index_list(cmd_buffer,
@@ -10542,6 +10796,15 @@ void PVR_PER_ARCH(CmdPipelineBarrier2)(VkCommandBuffer commandBuffer,
                                        pDependencyInfo->pMemoryBarriers,
                                        pDependencyInfo->imageMemoryBarrierCount,
                                        pDependencyInfo->pImageMemoryBarriers);
+
+   if (debug_get_option_jt_drawchk())
+      mesa_logi("drawchk barrier cmd=%p vksrc=%" PRIx64 " vkdst=%" PRIx64
+                " src=%x dst=%x req=%x needed=%d stencil=%d sub=%d",
+                (void *)cmd_buffer, (uint64_t)vk_src_stage_mask,
+                (uint64_t)vk_dst_stage_mask, src_stage_mask, dst_stage_mask,
+                required_stage_mask, is_barrier_needed,
+                is_stencil_store_load_needed,
+                state->current_sub_cmd ? (int)state->current_sub_cmd->type : -1);
 
    if (is_stencil_store_load_needed) {
       assert(render_pass);

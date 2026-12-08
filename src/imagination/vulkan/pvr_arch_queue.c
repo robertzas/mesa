@@ -505,6 +505,8 @@ static VkResult pvr_process_query_cmd(struct pvr_device *device,
    return result;
 }
 
+DEBUG_GET_ONCE_NUM_OPTION(jt_barrier_cpu_wait, "PVR_JT_BARRIER_CPU_WAIT", 0)
+
 static VkResult
 pvr_process_event_cmd_barrier(struct pvr_device *device,
                               struct pvr_queue *queue,
@@ -534,6 +536,17 @@ pvr_process_event_cmd_barrier(struct pvr_device *device,
    /* No previous src jobs that need finishing so no need for a barrier. */
    if (src_wait_count == 0)
       return VK_SUCCESS;
+
+   if (debug_get_option_jt_barrier_cpu_wait() &&
+       (src_mask & debug_get_option_jt_barrier_cpu_wait())) {
+      result = vk_sync_wait_many(&device->vk,
+                                 src_wait_count,
+                                 wait_syncs,
+                                 VK_SYNC_WAIT_COMPLETE,
+                                 UINT64_MAX);
+      if (result != VK_SUCCESS)
+         return result;
+   }
 
    u_foreach_bit (stage, dst_mask) {
       uint32_t wait_count = src_wait_count;
@@ -1250,6 +1263,10 @@ static VkResult pvr_driver_queue_submit(struct vk_queue *queue,
    struct pvr_device *device = driver_queue->device;
    VkResult result;
 
+   if (submit->command_buffer_count)
+      PVR_PER_ARCH(jt_drawchk_submit)(submit->command_buffers,
+                                      submit->command_buffer_count);
+
    if (debug_get_option_jt_submit_lean() &&
        !debug_get_option_jt_submit_cpu_wait() &&
        !submit->command_buffer_count && submit->signal_count) {
@@ -1288,6 +1305,21 @@ static VkResult pvr_driver_queue_submit(struct vk_queue *queue,
    }
 
    assert(suspended_data.rts == NULL && "suspended graphics job never resumed");
+
+   if (submit->command_buffer_count &&
+       driver_queue->last_job_signal_sync[PVR_JOB_TYPE_TRANSFER] &&
+       PVR_PER_ARCH(jt_copy_pending)(submit->command_buffers,
+                                     submit->command_buffer_count)) {
+      result = vk_sync_wait(&device->vk,
+                            driver_queue->last_job_signal_sync[PVR_JOB_TYPE_TRANSFER],
+                            0,
+                            VK_SYNC_WAIT_COMPLETE,
+                            UINT64_MAX);
+      if (result != VK_SUCCESS)
+         return result;
+      PVR_PER_ARCH(jt_copy_verify)(submit->command_buffers,
+                                   submit->command_buffer_count);
+   }
 
    result = pvr_process_queue_signals(driver_queue,
                                       submit->signals,
