@@ -935,6 +935,7 @@ static VkResult pvr_process_cmd_buffer(struct pvr_device *device,
 
 DEBUG_GET_ONCE_BOOL_OPTION(jt_submit_cpu_wait, "PVR_JT_SUBMIT_CPU_WAIT", false)
 DEBUG_GET_ONCE_BOOL_OPTION(jt_submit_lean, "PVR_JT_SUBMIT_LEAN", true)
+DEBUG_GET_ONCE_BOOL_OPTION(jt_submit_chain, "PVR_JT_SUBMIT_CHAIN", false)
 
 static uint32_t pvr_queue_collect_waits(struct pvr_queue *queue,
                                         uint32_t job_type_mask,
@@ -1279,8 +1280,10 @@ static VkResult pvr_driver_queue_submit(struct vk_queue *queue,
 
    if (debug_get_option_jt_submit_cpu_wait())
       result = pvr_clear_last_submits_syncs(driver_queue);
-   else
+   else if (debug_get_option_jt_submit_chain())
       result = pvr_chain_last_submits_syncs(driver_queue);
+   else
+      result = VK_SUCCESS;
    if (result != VK_SUCCESS)
       return result;
 
