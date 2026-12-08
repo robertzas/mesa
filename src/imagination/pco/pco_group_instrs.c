@@ -21,6 +21,7 @@
 
 DEBUG_GET_ONCE_BOOL_OPTION(jt_pack_p1, "PCO_JT_PACK_P1", true)
 DEBUG_GET_ONCE_BOOL_OPTION(jt_groups, "PCO_JT_GROUPS", false)
+DEBUG_GET_ONCE_BOOL_OPTION(jt_pack_slide, "PCO_JT_PACK_SLIDE", true)
 
 /**
  * \brief Calculates the decode-assist value for an instruction group.
@@ -328,39 +329,42 @@ bool pco_group_instrs(pco_shader *shader)
        pco_foreach_block_in_func (block, func) {
           b = pco_builder_create(func, pco_cursor_before_block(block));
 
-          for (pco_instr *instr = pco_first_instr(block); instr != NULL;) {
-             pco_instr *next =
-                pco_is_last_instr(instr) ? NULL : list_entry(instr->link.next, pco_instr, link);
-             pco_instr *after = next && !pco_is_last_instr(next) ? list_entry(next->link.next, pco_instr, link) : NULL;
+          pco_igrp *pending = NULL;
+          pco_instr *instr = pco_first_instr(block);
 
-             igrp = pco_igrp_create(func);
-             pco_map_igrp(igrp, instr);
+          while (pending || instr) {
+             if (!pending) {
+                pco_instr *next =
+                   pco_is_last_instr(instr) ? NULL : list_entry(instr->link.next, pco_instr, link);
+                pending = pco_igrp_create(func);
+                pco_map_igrp(pending, instr);
+                instr = next;
+             }
 
-             bool packed = false;
-             pco_igrp *igrp2 = NULL;
+             igrp = pending;
+             pending = NULL;
 
-             if (next) {
-                igrp2 = pco_igrp_create(func);
-                pco_map_igrp(igrp2, next);
+             if (instr) {
+                pco_instr *next =
+                   pco_is_last_instr(instr) ? NULL : list_entry(instr->link.next, pco_instr, link);
+                pco_igrp *igrp2 = pco_igrp_create(func);
+                pco_map_igrp(igrp2, instr);
+                instr = next;
 
                 if (debug_get_option_jt_pack_p1() && pco_igrps_packable(igrp, igrp2)) {
                    pco_igrp_pack_phase1(igrp, igrp2);
                    ralloc_free(igrp2);
-                   igrp2 = NULL;
-                   packed = true;
+                } else if (debug_get_option_jt_pack_slide()) {
+                   pending = igrp2;
+                } else {
+                   calc_lengths(igrp, &offset_bytes);
+                   pco_builder_insert_igrp(&b, igrp);
+                   igrp = igrp2;
                 }
              }
 
              calc_lengths(igrp, &offset_bytes);
              pco_builder_insert_igrp(&b, igrp);
-
-             if (igrp2) {
-                calc_lengths(igrp2, &offset_bytes);
-                pco_builder_insert_igrp(&b, igrp2);
-                igrp = igrp2;
-             }
-
-             instr = after;
           }
        }
 
