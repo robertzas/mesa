@@ -35,6 +35,7 @@
 
 #include "pvr_types.h"
 #include "pvr_winsys.h"
+#include "c11/threads.h"
 #include "util/list.h"
 #include "util/macros.h"
 #include "util/simple_mtx.h"
@@ -137,10 +138,25 @@ struct pvr_bo_cache {
    uint64_t max_size;
    struct list_head buckets[PVR_BO_CACHE_BUCKETS];
    struct list_head lru_list;
+
+   thrd_t spare_thread;
+   mtx_t spare_mtx;
+   cnd_t spare_cnd;
+   bool spare_running;
+   bool spare_stop;
+   bool spare_wake;
+   uint32_t spare_target;
+   uint32_t spare_key_count;
+   struct {
+      struct pvr_winsys_heap *heap;
+      uint64_t size;
+   } spare_keys[3];
 };
 
 void pvr_bo_cache_init(struct pvr_bo_cache *cache);
 void pvr_bo_cache_finish(struct pvr_device *device);
+void pvr_bo_spares_start(struct pvr_device *device);
+void pvr_bo_spares_stop(struct pvr_device *device);
 
 VkResult pvr_bo_alloc(struct pvr_device *device,
                       struct pvr_winsys_heap *heap,

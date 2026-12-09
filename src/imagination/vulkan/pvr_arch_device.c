@@ -775,6 +775,8 @@ VkResult PVR_PER_ARCH(create_device)(struct pvr_physical_device *pdevice,
                             device,
                             PVR_SUBALLOCATOR_VIS_TEST_SIZE);
 
+   pvr_bo_spares_start(device);
+
    if (p_atomic_inc_return(&instance->active_device_count) >
        PVR_SECONDARY_DEVICE_THRESHOLD) {
       initial_free_list_size = PVR_SECONDARY_DEVICE_FREE_LIST_INITAL_SIZE;
@@ -907,6 +909,7 @@ err_pvr_finish_null_pages:
 err_dec_device_count:
    p_atomic_dec(&device->instance->active_device_count);
 
+   pvr_bo_spares_stop(device);
    pvr_bo_suballocator_fini(&device->suballoc_vis_test);
    pvr_bo_suballocator_fini(&device->suballoc_usc);
    pvr_bo_suballocator_fini(&device->suballoc_transfer);
@@ -936,6 +939,8 @@ void PVR_PER_ARCH(destroy_device)(struct pvr_device *device,
 {
    if (!device)
       return;
+
+   pvr_bo_spares_stop(device);
 
    /* Cleanup GPU tracing infrastructure */
    pvr_device_utrace_finish(device);
