@@ -21,6 +21,7 @@
 #include <assert.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <string.h>
 
 #define PDSC_MAX_SRCS 4
 #define PDSC_MAX_MODS 5
@@ -516,6 +517,8 @@ typedef struct _pdsc_program {
 
    struct util_dynarray saved_refs;
    struct util_dynarray const_patch_ids;
+   uint8_t const_index_of[PDSC_MAX_CONSTS];
+   bool const_index_valid;
 
    struct util_dynarray const_types;
    struct util_dynarray const_names;
@@ -570,6 +573,7 @@ static inline void pdsc_set_const_patch_id(pdsc_program *p,
       return;
 
    assert(patch_id < PDSC_MAX_CONSTS);
+   p->const_index_valid = false;
    *util_dynarray_element(&p->const_patch_ids, uint8_t, index) = patch_id + 1;
    if (is_64bit)
       *util_dynarray_element(&p->const_patch_ids, uint8_t, index + 1) =
@@ -594,16 +598,20 @@ static inline uint8_t pdsc_get_const_index(const pdsc_program *p,
                                            uint8_t patch_id)
 {
    assert(patch_id < PDSC_MAX_CONSTS);
-   util_dynarray_foreach (&p->const_patch_ids, uint8_t, elem) {
-      if (*elem != (patch_id + 1))
-         continue;
-
-      uint8_t index =
-         elem - util_dynarray_element(&p->const_patch_ids, uint8_t, 0);
-      return index;
+   if (unlikely(!p->const_index_valid)) {
+      pdsc_program *mp = (pdsc_program *)p;
+      memset(mp->const_index_of, PDSC_CONST_INDEX_NOT_FOUND,
+             sizeof(mp->const_index_of));
+      unsigned n = util_dynarray_num_elements(&p->const_patch_ids, uint8_t);
+      for (unsigned i = n; i-- > 0;) {
+         uint8_t id = *util_dynarray_element(&p->const_patch_ids, uint8_t, i);
+         if (id && id <= PDSC_MAX_CONSTS)
+            mp->const_index_of[id - 1] = i;
+      }
+      mp->const_index_valid = true;
    }
 
-   return PDSC_CONST_INDEX_NOT_FOUND;
+   return p->const_index_of[patch_id];
 }
 
 static inline bool pdsc_const_patch_id_is_64bit(const pdsc_program *p,
