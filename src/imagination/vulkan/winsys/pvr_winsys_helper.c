@@ -327,7 +327,7 @@ pvr_setup_static_pixel_event_program(uint8_t *const pds_ptr,
                                      uint64_t pds_eot_offset_in_bytes)
 {
    /* we pass 0 to pdsc_features to avoid a circular dependency */
-   pdsc_program *p = pdsc_precomp_pixel_event_eor_variant(NULL, 0);
+   pdsc_program *p = pdsc_precomp_pixel_event_variant(NULL, 0);
 
    memcpy(&pds_ptr[pds_eot_offset_in_bytes],
           pdsc_program_code(p),

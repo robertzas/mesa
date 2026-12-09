@@ -1225,7 +1225,7 @@ static void pvr_frag_state_stream_init(struct pvr_render_ctx *ctx,
                       ROGUE_CR_EVENT_PIXEL_PDS_INFO_CONST_SIZE_UNIT_SIZE);
       value.temp_stride = 0;
       value.usc_sr_size =
-         DIV_ROUND_UP(PVR_STATE_PBE_DWORDS,
+         DIV_ROUND_UP(3 * PVR_STATE_PBE_DWORDS,
                       ROGUE_CR_EVENT_PIXEL_PDS_INFO_USC_SR_SIZE_UNIT_SIZE);
    }
    stream_ptr += pvr_cmd_length(CR_EVENT_PIXEL_PDS_INFO);

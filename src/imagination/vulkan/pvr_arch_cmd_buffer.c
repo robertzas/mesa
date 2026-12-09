@@ -648,14 +648,31 @@ static VkResult pvr_sub_cmd_gfx_per_job_fragment_programs_create_and_upload(
       &device->tile_buffer_state;
    struct pvr_suballoc_bo *usc_eot_program = NULL;
    const struct pvr_eot_binary *eot_bin;
+   static const unsigned eot_state_regs[] = {
+      0,
+      PVR_STATE_PBE_DWORDS,
+      2 * PVR_STATE_PBE_DWORDS,
+   };
+   const bool shared_words = emit_count <= ARRAY_SIZE(eot_state_regs);
+   uint64_t emit_words[ARRAY_SIZE(eot_state_regs)] = { 0 };
    struct pvr_eot_props props = {
       .emit_count = emit_count,
-      .shared_words = false,
-      .state_words = pbe_cs_words,
+      .shared_words = shared_words,
    };
    uint32_t usc_temp_count;
    pco_shader *eot;
    VkResult result;
+
+   if (shared_words) {
+      props.state_regs = eot_state_regs;
+      for (unsigned u = 0; u < emit_count; ++u) {
+         const uint32_t *words =
+            &pbe_cs_words[u * ROGUE_NUM_PBESTATE_STATE_WORDS];
+         emit_words[u] = (uint64_t)words[1] << 32 | words[0];
+      }
+   } else {
+      props.state_words = pbe_cs_words;
+   }
 
    bool has_tile_buffers = false;
    for (unsigned u = 0; u < emit_count; ++u) {
@@ -711,7 +728,7 @@ static VkResult pvr_sub_cmd_gfx_per_job_fragment_programs_create_and_upload(
    if (result != VK_SUCCESS)
       return result;
 
-   pdsc_program *pixel_event = device->pdsc_precomp_programs.pixel_event_eor;
+   pdsc_program *pixel_event = device->pdsc_precomp_programs.pixel_event;
 
    result = pvr_cmd_buffer_upload_pds_data(cmd_buffer,
                                            pdsc_program_data(pixel_event),
@@ -726,8 +743,8 @@ static VkResult pvr_sub_cmd_gfx_per_job_fragment_programs_create_and_upload(
    pdsc_patch_pixel_event(pixel_event,
                           usc_temp_count,
                           usc_eot_program->dev_addr.addr,
-                          0,
-                          NULL,
+                          shared_words ? emit_count : 0,
+                          emit_words,
                           pds_data);
    return result;
 

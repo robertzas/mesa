@@ -201,6 +201,8 @@ DEBUG_GET_ONCE_BOOL_OPTION(jt_eot_cache, "PVR_JT_EOT_CACHE", true)
 
 struct pvr_eot_cache_key {
    uint32_t emit_count;
+   uint32_t shared_words;
+   uint32_t rta_element_stride[PVR_MAX_COLOR_ATTACHMENTS];
    uint32_t msaa_samples;
    uint32_t num_output_regs;
    uint32_t state_words[PVR_MAX_COLOR_ATTACHMENTS *
@@ -256,8 +258,7 @@ pvr_usc_eot_cached(struct pvr_eot_cache *cache,
    bool full = false;
    uint32_t hash;
 
-   if (!cache->enabled || props->shared_words ||
-       props->emit_count > PVR_MAX_COLOR_ATTACHMENTS) {
+   if (!cache->enabled || props->emit_count > PVR_MAX_COLOR_ATTACHMENTS) {
       return NULL;
    }
 
@@ -265,10 +266,19 @@ pvr_usc_eot_cached(struct pvr_eot_cache *cache,
    key.emit_count = props->emit_count;
    key.msaa_samples = props->msaa_samples;
    key.num_output_regs = props->num_output_regs;
-   memcpy(key.state_words,
-          props->state_words,
-          props->emit_count * ROGUE_NUM_PBESTATE_STATE_WORDS *
-             sizeof(*key.state_words));
+   key.shared_words = props->shared_words;
+   memcpy(key.rta_element_stride,
+          props->rta_element_stride,
+          sizeof(key.rta_element_stride));
+   if (props->shared_words) {
+      for (unsigned u = 0; u < props->emit_count; ++u)
+         key.state_words[u] = props->state_regs[u];
+   } else {
+      memcpy(key.state_words,
+             props->state_words,
+             props->emit_count * ROGUE_NUM_PBESTATE_STATE_WORDS *
+                sizeof(*key.state_words));
+   }
    memcpy(key.tile_buffer_addrs,
           props->tile_buffer_addrs,
           sizeof(key.tile_buffer_addrs));

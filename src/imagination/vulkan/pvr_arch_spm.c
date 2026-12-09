@@ -380,7 +380,8 @@ static VkResult pvr_pds_pixel_event_program_create_and_upload(
    uint32_t usc_temp_count,
    struct pvr_pds_upload *const pds_upload_out)
 {
-   pdsc_program *pixel_event = device->pdsc_precomp_programs.pixel_event_eor;
+   pdsc_program *pixel_event = device->pdsc_precomp_programs.pixel_event;
+   uint64_t emit_words[3] = { 0 };
    VkResult result;
 
    result =
@@ -401,7 +402,7 @@ static VkResult pvr_pds_pixel_event_program_create_and_upload(
                           usc_temp_count,
                           usc_eot_program->dev_addr.addr,
                           0,
-                          NULL,
+                          emit_words,
                           pds_data);
 
    return VK_SUCCESS;
