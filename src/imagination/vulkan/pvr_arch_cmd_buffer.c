@@ -155,8 +155,6 @@ static void pvr_cmd_buffer_free_sub_cmd(struct pvr_cmd_buffer *cmd_buffer,
          pvr_csb_finish(&sub_cmd->gfx.control_stream);
          pvr_bo_free(cmd_buffer->device, sub_cmd->gfx.terminate_ctrl_stream);
          pvr_bo_free(cmd_buffer->device, sub_cmd->gfx.multiview_ctrl_stream);
-         pvr_bo_suballoc_free(sub_cmd->gfx.depth_bias_bo);
-         pvr_bo_suballoc_free(sub_cmd->gfx.scissor_bo);
          if (sub_cmd->is_dynamic_render && !secondary_cont) {
             pvr_rstate_entry_remove(cmd_buffer->device, sub_cmd->gfx.rstate);
             pvr_dynamic_render_info_destroy(cmd_buffer->device,
@@ -448,46 +446,36 @@ pvr_cmd_buffer_upload_tables(struct pvr_device *device,
                              struct pvr_cmd_buffer *cmd_buffer,
                              struct pvr_sub_cmd_gfx *const sub_cmd)
 {
-   const uint32_t cache_line_size =
-      pvr_get_slc_cache_line_size(&device->pdevice->dev_info);
    VkResult result;
 
    assert(!sub_cmd->depth_bias_bo && !sub_cmd->scissor_bo);
 
    if (cmd_buffer->depth_bias_array.size > 0) {
-      result =
-         pvr_gpu_upload(device,
-                        device->heaps.general_heap,
-                        util_dynarray_begin(&cmd_buffer->depth_bias_array),
-                        cmd_buffer->depth_bias_array.size,
-                        cache_line_size,
-                        &sub_cmd->depth_bias_bo);
+      result = pvr_arch_cmd_buffer_upload_general(
+         cmd_buffer,
+         util_dynarray_begin(&cmd_buffer->depth_bias_array),
+         cmd_buffer->depth_bias_array.size,
+         &sub_cmd->depth_bias_bo);
       if (result != VK_SUCCESS)
          return result;
    }
 
    if (cmd_buffer->scissor_array.size > 0) {
-      result = pvr_gpu_upload(device,
-                              device->heaps.general_heap,
-                              util_dynarray_begin(&cmd_buffer->scissor_array),
-                              cmd_buffer->scissor_array.size,
-                              cache_line_size,
-                              &sub_cmd->scissor_bo);
+      result = pvr_arch_cmd_buffer_upload_general(
+         cmd_buffer,
+         util_dynarray_begin(&cmd_buffer->scissor_array),
+         cmd_buffer->scissor_array.size,
+         &sub_cmd->scissor_bo);
       if (result != VK_SUCCESS)
-         goto err_free_depth_bias_bo;
+         return result;
    }
 
    util_dynarray_clear(&cmd_buffer->depth_bias_array);
    util_dynarray_clear(&cmd_buffer->scissor_array);
 
    return VK_SUCCESS;
-
-err_free_depth_bias_bo:
-   pvr_bo_suballoc_free(sub_cmd->depth_bias_bo);
-   sub_cmd->depth_bias_bo = NULL;
-
-   return result;
 }
+
 
 static VkResult
 pvr_cmd_buffer_emit_ppp_state(const struct pvr_cmd_buffer *const cmd_buffer,
