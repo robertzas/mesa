@@ -166,6 +166,33 @@ void pvr_bo_suballoc_free(struct pvr_suballoc_bo *suballoc_bo);
 void pvr_bo_suballoc_free_list(struct list_head *list);
 void *pvr_bo_suballoc_get_map_addr(const struct pvr_suballoc_bo *suballoc_bo);
 
+struct pvr_suballoc_arena_block;
+
+struct pvr_suballoc_arena {
+   const VkAllocationCallbacks *alloc;
+   bool enabled;
+   struct {
+      struct pvr_suballocator *allocator;
+      struct pvr_suballoc_bo *chunk;
+      uint32_t used;
+   } slots[4];
+   struct list_head blocks;
+   struct pvr_suballoc_arena_block *cur;
+   uint32_t cur_used;
+};
+
+void pvr_suballoc_arena_init(struct pvr_suballoc_arena *arena,
+                             const VkAllocationCallbacks *alloc);
+void pvr_suballoc_arena_reset(struct pvr_suballoc_arena *arena);
+void pvr_suballoc_arena_fini(struct pvr_suballoc_arena *arena);
+VkResult pvr_suballoc_arena_alloc(struct pvr_suballoc_arena *arena,
+                                  struct pvr_suballocator *allocator,
+                                  struct list_head *bo_list,
+                                  uint32_t size,
+                                  uint32_t align,
+                                  bool zero_on_alloc,
+                                  struct pvr_suballoc_bo **const suballoc_bo_out);
+
 #if defined(HAVE_VALGRIND)
 VkResult pvr_bo_cpu_map_unchanged(struct pvr_device *device,
                                   struct pvr_bo *pvr_bo);

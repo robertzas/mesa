@@ -913,6 +913,31 @@ VkResult pvr_gpu_upload_pds(struct pvr_device *device,
                             uint64_t min_alignment,
                             struct pvr_pds_upload *const pds_upload_out)
 {
+   return pvr_gpu_upload_pds_arena(device,
+                                   NULL,
+                                   NULL,
+                                   data,
+                                   data_size_dwords,
+                                   data_alignment,
+                                   code,
+                                   code_size_dwords,
+                                   code_alignment,
+                                   min_alignment,
+                                   pds_upload_out);
+}
+
+VkResult pvr_gpu_upload_pds_arena(struct pvr_device *device,
+                                  struct pvr_suballoc_arena *arena,
+                                  struct list_head *bo_list,
+                                  const uint32_t *data,
+                                  uint32_t data_size_dwords,
+                                  uint32_t data_alignment,
+                                  const uint32_t *code,
+                                  uint32_t code_size_dwords,
+                                  uint32_t code_alignment,
+                                  uint64_t min_alignment,
+                                  struct pvr_pds_upload *const pds_upload_out)
+{
    /* All alignment and sizes below are in bytes. */
    const size_t data_size = PVR_DW_TO_BYTES(data_size_dwords);
    const size_t code_size = PVR_DW_TO_BYTES(code_size_dwords);
@@ -929,11 +954,21 @@ VkResult pvr_gpu_upload_pds(struct pvr_device *device,
    assert(!code || (code_size_dwords != 0 && code_alignment != 0));
    assert(!data || (data_size_dwords != 0 && data_alignment != 0));
 
-   result = pvr_bo_suballoc(&device->suballoc_pds,
-                            bo_size,
-                            bo_alignment,
-                            true,
-                            &pds_upload_out->pvr_bo);
+   if (arena) {
+      result = pvr_suballoc_arena_alloc(arena,
+                                        &device->suballoc_pds,
+                                        bo_list,
+                                        bo_size,
+                                        bo_alignment,
+                                        true,
+                                        &pds_upload_out->pvr_bo);
+   } else {
+      result = pvr_bo_suballoc(&device->suballoc_pds,
+                               bo_size,
+                               bo_alignment,
+                               true,
+                               &pds_upload_out->pvr_bo);
+   }
    if (result != VK_SUCCESS)
       return result;
 

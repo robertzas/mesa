@@ -283,6 +283,7 @@ static void pvr_cmd_buffer_free_resources(struct pvr_cmd_buffer *cmd_buffer)
    pvr_cmd_buffer_free_sub_cmds(cmd_buffer);
 
    pvr_bo_suballoc_free_list(&cmd_buffer->bo_list);
+   pvr_suballoc_arena_reset(&cmd_buffer->upload_arena);
 
    /* At the end of any graphics job, all of these get moved elsewhere */
    assert(list_is_empty(&cmd_buffer->deferred_clears));
@@ -320,6 +321,7 @@ static void pvr_cmd_buffer_destroy(struct vk_command_buffer *vk_cmd_buffer)
    pvr_cmd_buffer_utrace_fini(cmd_buffer);
 
    pvr_cmd_buffer_free_resources(cmd_buffer);
+   pvr_suballoc_arena_fini(&cmd_buffer->upload_arena);
    vk_command_buffer_finish(&cmd_buffer->vk);
    vk_free(&cmd_buffer->vk.pool->alloc, cmd_buffer);
 }
@@ -363,6 +365,7 @@ static VkResult pvr_cmd_buffer_create(struct pvr_device *device,
    list_inithead(&cmd_buffer->deferred_clears);
    list_inithead(&cmd_buffer->sub_cmds);
    list_inithead(&cmd_buffer->bo_list);
+   pvr_suballoc_arena_init(&cmd_buffer->upload_arena, &pool->alloc);
 
    cmd_buffer->state.cond_render_buffer_addr = 0;
    cmd_buffer->state.cond_render_invert = true;
@@ -541,16 +544,18 @@ pvr_arch_cmd_buffer_upload_general(struct pvr_cmd_buffer *const cmd_buffer,
    struct pvr_suballoc_bo *suballoc_bo;
    VkResult result;
 
-   result = pvr_gpu_upload(device,
-                           device->heaps.general_heap,
-                           data,
-                           size,
-                           cache_line_size,
-                           &suballoc_bo);
+   result = pvr_suballoc_arena_alloc(&cmd_buffer->upload_arena,
+                                     &device->suballoc_general,
+                                     &cmd_buffer->bo_list,
+                                     size,
+                                     cache_line_size,
+                                     false,
+                                     &suballoc_bo);
    if (result != VK_SUCCESS)
       return pvr_cmd_buffer_set_error_unwarned(cmd_buffer, result);
 
-   list_add(&suballoc_bo->link, &cmd_buffer->bo_list);
+   if (data)
+      memcpy(pvr_bo_suballoc_get_map_addr(suballoc_bo), data, size);
 
    *pvr_bo_out = suballoc_bo;
 
@@ -572,12 +577,17 @@ pvr_cmd_buffer_upload_usc(struct pvr_cmd_buffer *const cmd_buffer,
 
    code_alignment = MAX2(code_alignment, cache_line_size);
 
-   result =
-      pvr_gpu_upload_usc(device, code, code_size, code_alignment, &suballoc_bo);
+   result = pvr_suballoc_arena_alloc(&cmd_buffer->upload_arena,
+                                     &device->suballoc_usc,
+                                     &cmd_buffer->bo_list,
+                                     code_size + ROGUE_MAX_INSTR_BYTES,
+                                     code_alignment,
+                                     false,
+                                     &suballoc_bo);
    if (result != VK_SUCCESS)
       return pvr_cmd_buffer_set_error_unwarned(cmd_buffer, result);
 
-   list_add(&suballoc_bo->link, &cmd_buffer->bo_list);
+   memcpy(pvr_bo_suballoc_get_map_addr(suballoc_bo), code, code_size);
 
    *pvr_bo_out = suballoc_bo;
 
@@ -598,19 +608,19 @@ pvr_arch_cmd_buffer_upload_pds(struct pvr_cmd_buffer *const cmd_buffer,
    struct pvr_device *const device = cmd_buffer->device;
    VkResult result;
 
-   result = pvr_gpu_upload_pds(device,
-                               data,
-                               data_size_dwords,
-                               data_alignment,
-                               code,
-                               code_size_dwords,
-                               code_alignment,
-                               min_alignment,
-                               pds_upload_out);
+   result = pvr_gpu_upload_pds_arena(device,
+                                     &cmd_buffer->upload_arena,
+                                     &cmd_buffer->bo_list,
+                                     data,
+                                     data_size_dwords,
+                                     data_alignment,
+                                     code,
+                                     code_size_dwords,
+                                     code_alignment,
+                                     min_alignment,
+                                     pds_upload_out);
    if (result != VK_SUCCESS)
       return pvr_cmd_buffer_set_error_unwarned(cmd_buffer, result);
-
-   list_add(&pds_upload_out->pvr_bo->link, &cmd_buffer->bo_list);
 
    return VK_SUCCESS;
 }
@@ -734,9 +744,6 @@ static VkResult pvr_sub_cmd_gfx_per_job_fragment_programs_create_and_upload(
    return result;
 
 err_free_usc_pixel_program:
-   list_del(&usc_eot_program->link);
-   pvr_bo_suballoc_free(usc_eot_program);
-
    return result;
 }
 
@@ -2996,12 +3003,15 @@ pvr_arch_cmd_buffer_alloc_mem(struct pvr_cmd_buffer *cmd_buffer,
    else
       UNREACHABLE("Unknown heap type");
 
-   result =
-      pvr_bo_suballoc(allocator, size, cache_line_size, false, &suballoc_bo);
+   result = pvr_suballoc_arena_alloc(&cmd_buffer->upload_arena,
+                                     allocator,
+                                     &cmd_buffer->bo_list,
+                                     size,
+                                     cache_line_size,
+                                     false,
+                                     &suballoc_bo);
    if (result != VK_SUCCESS)
       return pvr_cmd_buffer_set_error_unwarned(cmd_buffer, result);
-
-   list_add(&suballoc_bo->link, &cmd_buffer->bo_list);
 
    *pvr_bo_out = suballoc_bo;
 

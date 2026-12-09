@@ -609,6 +609,7 @@ struct pvr_cmd_buffer {
 
    /* List of pvr_bo structs associated with this cmd buffer. */
    struct list_head bo_list;
+   struct pvr_suballoc_arena upload_arena;
 
    struct util_dynarray jt_checks;
 
