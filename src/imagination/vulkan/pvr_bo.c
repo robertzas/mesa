@@ -655,6 +655,7 @@ void pvr_bo_suballocator_init(struct pvr_suballocator *allocator,
       .default_size = default_size,
       .heap = heap,
       .jt_struct_cache = debug_get_bool_option("PVR_JT_SUBALLOC_CACHE", true),
+      .jt_prepay = debug_get_bool_option("PVR_JT_SUBALLOC_PREPAY", true),
    };
 
    list_inithead(&allocator->jt_free_structs);
@@ -668,9 +669,34 @@ void pvr_bo_suballocator_init(struct pvr_suballocator *allocator,
  *
  * \sa #pvr_bo_suballocator_init()
  */
+#define PVR_JT_SUBALLOC_PREPAID 4096U
+
+static void pvr_bo_suballoc_prepay(struct pvr_suballocator *allocator)
+{
+   if (!allocator->jt_prepay)
+      return;
+
+   p_atomic_add(&allocator->bo->ref_count, PVR_JT_SUBALLOC_PREPAID);
+   allocator->jt_prepaid = PVR_JT_SUBALLOC_PREPAID;
+}
+
+static void pvr_bo_suballoc_retire(struct pvr_suballocator *allocator)
+{
+   if (!allocator->bo)
+      return;
+
+   if (allocator->jt_prepaid) {
+      p_atomic_add(&allocator->bo->ref_count, -(int32_t)allocator->jt_prepaid);
+      allocator->jt_prepaid = 0;
+   }
+
+   pvr_bo_free(allocator->device, allocator->bo);
+   allocator->bo = NULL;
+}
+
 void pvr_bo_suballocator_fini(struct pvr_suballocator *allocator)
 {
-   pvr_bo_free(allocator->device, allocator->bo);
+   pvr_bo_suballoc_retire(allocator);
    pvr_bo_free(allocator->device, allocator->bo_cached);
 
    list_for_each_entry_safe (struct pvr_suballoc_bo,
@@ -689,6 +715,17 @@ static inline struct pvr_bo *pvr_bo_get_ref(struct pvr_bo *bo)
    p_atomic_inc(&bo->ref_count);
 
    return bo;
+}
+
+static inline struct pvr_bo *
+pvr_bo_suballoc_ref(struct pvr_suballocator *allocator)
+{
+   if (allocator->jt_prepaid) {
+      allocator->jt_prepaid--;
+      return allocator->bo;
+   }
+
+   return pvr_bo_get_ref(allocator->bo);
 }
 
 /**
@@ -750,7 +787,7 @@ VkResult pvr_bo_suballoc(struct pvr_suballocator *allocator,
 
       if (aligned_offset + aligned_size <= allocator->bo->bo->size) {
          suballoc_bo->allocator = allocator;
-         suballoc_bo->bo = pvr_bo_get_ref(allocator->bo);
+         suballoc_bo->bo = pvr_bo_suballoc_ref(allocator);
          suballoc_bo->dev_addr =
             PVR_DEV_ADDR_OFFSET(allocator->bo->vma->dev_addr, aligned_offset);
          suballoc_bo->offset = aligned_offset;
@@ -766,8 +803,7 @@ VkResult pvr_bo_suballoc(struct pvr_suballocator *allocator,
 
          return VK_SUCCESS;
       } else {
-         pvr_bo_free(allocator->device, allocator->bo);
-         allocator->bo = NULL;
+         pvr_bo_suballoc_retire(allocator);
       }
    }
 
@@ -799,8 +835,10 @@ VkResult pvr_bo_suballoc(struct pvr_suballocator *allocator,
       }
    }
 
+   pvr_bo_suballoc_prepay(allocator);
+
    suballoc_bo->allocator = allocator;
-   suballoc_bo->bo = pvr_bo_get_ref(allocator->bo);
+   suballoc_bo->bo = pvr_bo_suballoc_ref(allocator);
    suballoc_bo->dev_addr = allocator->bo->vma->dev_addr;
    suballoc_bo->offset = 0;
    suballoc_bo->size = aligned_size;
@@ -849,6 +887,68 @@ void pvr_bo_suballoc_free(struct pvr_suballoc_bo *suballoc_bo)
 
    if (suballoc_bo)
       vk_free(&allocator->device->vk.alloc, suballoc_bo);
+}
+
+DEBUG_GET_ONCE_BOOL_OPTION(jt_suballoc_batch, "PVR_JT_SUBALLOC_BATCH", true)
+
+void pvr_bo_suballoc_free_list(struct list_head *list)
+{
+   if (!debug_get_option_jt_suballoc_batch()) {
+      list_for_each_entry_safe (struct pvr_suballoc_bo, suballoc_bo, list, link) {
+         list_del(&suballoc_bo->link);
+         pvr_bo_suballoc_free(suballoc_bo);
+      }
+      return;
+   }
+
+   while (!list_is_empty(list)) {
+      struct pvr_suballoc_bo *first =
+         list_first_entry(list, struct pvr_suballoc_bo, link);
+      struct pvr_suballocator *allocator = first->allocator;
+      struct list_head leftover;
+
+      list_inithead(&leftover);
+      simple_mtx_lock(&allocator->mtx);
+
+      while (!list_is_empty(list)) {
+         struct pvr_suballoc_bo *suballoc_bo =
+            list_first_entry(list, struct pvr_suballoc_bo, link);
+         struct pvr_bo *bo = suballoc_bo->bo;
+         uint32_t n = 0;
+
+         if (suballoc_bo->allocator != allocator)
+            break;
+
+         while (!list_is_empty(list)) {
+            suballoc_bo = list_first_entry(list, struct pvr_suballoc_bo, link);
+            if (suballoc_bo->allocator != allocator || suballoc_bo->bo != bo)
+               break;
+
+            list_del(&suballoc_bo->link);
+            n++;
+
+            if (allocator->jt_struct_cache && allocator->jt_free_count < 4096) {
+               list_add(&suballoc_bo->link, &allocator->jt_free_structs);
+               allocator->jt_free_count++;
+            } else {
+               list_addtail(&suballoc_bo->link, &leftover);
+            }
+         }
+
+         if (n > 1)
+            p_atomic_add(&bo->ref_count, -(int32_t)(n - 1));
+
+         if (p_atomic_read(&bo->ref_count) == 1 && !allocator->bo_cached)
+            allocator->bo_cached = bo;
+         else
+            pvr_bo_free(allocator->device, bo);
+      }
+
+      simple_mtx_unlock(&allocator->mtx);
+
+      list_for_each_entry_safe (struct pvr_suballoc_bo, suballoc_bo, &leftover, link)
+         vk_free(&allocator->device->vk.alloc, suballoc_bo);
+   }
 }
 
 /**

@@ -81,6 +81,8 @@ struct pvr_suballocator {
    uint32_t next_offset;
 
    bool jt_struct_cache;
+   bool jt_prepay;
+   uint32_t jt_prepaid;
    uint32_t jt_free_count;
    struct list_head jt_free_structs;
 };
@@ -161,6 +163,7 @@ VkResult pvr_bo_suballoc(struct pvr_suballocator *allocator,
                          bool zero_on_alloc,
                          struct pvr_suballoc_bo **const suballoc_bo_out);
 void pvr_bo_suballoc_free(struct pvr_suballoc_bo *suballoc_bo);
+void pvr_bo_suballoc_free_list(struct list_head *list);
 void *pvr_bo_suballoc_get_map_addr(const struct pvr_suballoc_bo *suballoc_bo);
 
 #if defined(HAVE_VALGRIND)

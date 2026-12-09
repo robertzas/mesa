@@ -282,13 +282,7 @@ static void pvr_cmd_buffer_free_resources(struct pvr_cmd_buffer *cmd_buffer)
 
    pvr_cmd_buffer_free_sub_cmds(cmd_buffer);
 
-   list_for_each_entry_safe (struct pvr_suballoc_bo,
-                             suballoc_bo,
-                             &cmd_buffer->bo_list,
-                             link) {
-      list_del(&suballoc_bo->link);
-      pvr_bo_suballoc_free(suballoc_bo);
-   }
+   pvr_bo_suballoc_free_list(&cmd_buffer->bo_list);
 
    /* At the end of any graphics job, all of these get moved elsewhere */
    assert(list_is_empty(&cmd_buffer->deferred_clears));
