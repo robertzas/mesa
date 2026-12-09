@@ -72,6 +72,7 @@ struct pvr_rt_mtile_info {
 struct pvr_render_job {
    struct {
       bool run_frag : 1;
+      bool jt_native : 1;
       bool geometry_terminate : 1;
       bool frag_uses_atomic_ops : 1;
       bool disable_compute_overlap : 1;

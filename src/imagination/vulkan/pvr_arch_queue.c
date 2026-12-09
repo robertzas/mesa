@@ -278,6 +278,7 @@ DEBUG_GET_ONCE_BOOL_OPTION(jt_rt_wait, "PVR_JT_RT_WAIT", true)
 DEBUG_GET_ONCE_BOOL_OPTION(jt_rt_log, "PVR_JT_RT_LOG", false)
 DEBUG_GET_ONCE_BOOL_OPTION(jt_rt_skip_done, "PVR_JT_RT_SKIP_DONE", false)
 DEBUG_GET_ONCE_BOOL_OPTION(jt_rt_any, "PVR_JT_RT_ANY", false)
+DEBUG_GET_ONCE_NUM_OPTION(jt_geom_lf, "PVR_JT_GEOM_LF", 0)
 
 static VkResult pvr_queue_add_geom_wait(struct pvr_device *device,
                                         struct pvr_queue *queue,
@@ -407,7 +408,7 @@ pvr_process_graphics_cmd_for_view(struct pvr_device *device,
                            0,
                            VK_SYNC_WAIT_COMPLETE,
                            0);
-      mesa_logi("rtlog G %" PRIu64 " %p %ux%u %u %d %d %d %d %d",
+      mesa_logi("rtlog G %" PRIu64 " %p %ux%u %u %d %d %d %d %d %d",
                 os_time_get_nano() / 1000,
                 (void *)rt_dataset,
                 rt_dataset->width,
@@ -417,7 +418,8 @@ pvr_process_graphics_cmd_for_view(struct pvr_device *device,
                 pend,
                 lf,
                 lg,
-                queue->next_job_wait_sync[PVR_JOB_TYPE_GEOM] != NULL);
+                queue->next_job_wait_sync[PVR_JOB_TYPE_GEOM] != NULL,
+                job->jt_native);
    }
 
    for (uint32_t i = 0; rt_wait && i < ROGUE_NUM_RTDATAS; i++) {
@@ -440,6 +442,15 @@ pvr_process_graphics_cmd_for_view(struct pvr_device *device,
          mesa_logi("rtlog W %p %u %u", (void *)rt_dataset, rt_data_idx, i);
 
       result = pvr_queue_add_geom_wait(device, queue, rt_dataset->frag_done[i]);
+      if (result != VK_SUCCESS)
+         return result;
+   }
+
+   if ((debug_get_option_jt_geom_lf() & (job->jt_native ? 2 : 1)) &&
+       queue->last_job_signal_sync[PVR_JOB_TYPE_FRAG]) {
+      result = pvr_queue_add_geom_wait(device,
+                                       queue,
+                                       queue->last_job_signal_sync[PVR_JOB_TYPE_FRAG]);
       if (result != VK_SUCCESS)
          return result;
    }

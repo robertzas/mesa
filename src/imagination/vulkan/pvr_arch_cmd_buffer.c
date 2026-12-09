@@ -1847,6 +1847,22 @@ static VkResult pvr_sub_cmd_gfx_job_init(const struct pvr_device_info *dev_info,
    render_target = pvr_get_render_target(hw_render, rstate);
    job->view_state.rt_datasets = &render_target->rt_dataset[0];
 
+   job->jt_native = false;
+#ifdef VK_USE_PLATFORM_ANDROID_KHR
+   for (uint32_t i = 0; i < hw_render->eot_surface_count; i++) {
+      const uint32_t idx = hw_render->eot_surfaces[i].attachment_idx;
+
+      if (!render_pass_info->attachments ||
+          idx >= render_pass_info->attachment_count ||
+          !render_pass_info->attachments[idx])
+         continue;
+
+      if (render_pass_info->attachments[idx]->vk.image->android_buffer_type !=
+          ANDROID_BUFFER_NONE)
+         job->jt_native = true;
+   }
+#endif
+
    if (cmd_buffer->state.current_sub_cmd->is_dynamic_render &&
        !cmd_buffer->state.current_sub_cmd->is_resume) {
       result =
