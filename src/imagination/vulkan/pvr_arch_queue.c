@@ -53,6 +53,8 @@
 
 #include "util/macros.h"
 #include "util/u_atomic.h"
+#include "util/log.h"
+#include "util/os_time.h"
 #include "util/u_debug.h"
 #include "vk_alloc.h"
 #include "vk_fence.h"
@@ -273,6 +275,9 @@ static void pvr_update_job_syncs(struct pvr_device *device,
 }
 
 DEBUG_GET_ONCE_BOOL_OPTION(jt_rt_wait, "PVR_JT_RT_WAIT", true)
+DEBUG_GET_ONCE_BOOL_OPTION(jt_rt_log, "PVR_JT_RT_LOG", false)
+DEBUG_GET_ONCE_BOOL_OPTION(jt_rt_skip_done, "PVR_JT_RT_SKIP_DONE", false)
+DEBUG_GET_ONCE_BOOL_OPTION(jt_rt_any, "PVR_JT_RT_ANY", false)
 
 static VkResult pvr_queue_add_geom_wait(struct pvr_device *device,
                                         struct pvr_queue *queue,
@@ -381,10 +386,60 @@ pvr_process_graphics_cmd_for_view(struct pvr_device *device,
    const bool rt_wait = rt_dataset && debug_get_option_jt_rt_wait();
    const uint32_t rt_data_idx = rt_dataset ? rt_dataset->rt_data_idx : 0;
 
-   if (rt_wait && rt_dataset->frag_done[rt_data_idx]) {
-      result = pvr_queue_add_geom_wait(device,
-                                       queue,
-                                       rt_dataset->frag_done[rt_data_idx]);
+   if (rt_dataset && debug_get_option_jt_rt_log()) {
+      VkResult pend = VK_NOT_READY;
+      if (rt_dataset->frag_done[rt_data_idx])
+         pend = vk_sync_wait(&device->vk,
+                             rt_dataset->frag_done[rt_data_idx],
+                             0,
+                             VK_SYNC_WAIT_COMPLETE,
+                             0);
+      VkResult lf = VK_NOT_READY, lg = VK_NOT_READY;
+      if (queue->last_job_signal_sync[PVR_JOB_TYPE_FRAG])
+         lf = vk_sync_wait(&device->vk,
+                           queue->last_job_signal_sync[PVR_JOB_TYPE_FRAG],
+                           0,
+                           VK_SYNC_WAIT_COMPLETE,
+                           0);
+      if (queue->last_job_signal_sync[PVR_JOB_TYPE_GEOM])
+         lg = vk_sync_wait(&device->vk,
+                           queue->last_job_signal_sync[PVR_JOB_TYPE_GEOM],
+                           0,
+                           VK_SYNC_WAIT_COMPLETE,
+                           0);
+      mesa_logi("rtlog G %" PRIu64 " %p %ux%u %u %d %d %d %d %d",
+                os_time_get_nano() / 1000,
+                (void *)rt_dataset,
+                rt_dataset->width,
+                rt_dataset->height,
+                rt_data_idx,
+                job->run_frag,
+                pend,
+                lf,
+                lg,
+                queue->next_job_wait_sync[PVR_JOB_TYPE_GEOM] != NULL);
+   }
+
+   for (uint32_t i = 0; rt_wait && i < ROGUE_NUM_RTDATAS; i++) {
+      if (i != rt_data_idx && !debug_get_option_jt_rt_any())
+         continue;
+
+      if (!rt_dataset->frag_done[i])
+         continue;
+
+      if (debug_get_option_jt_rt_skip_done() &&
+          vk_sync_wait(&device->vk,
+                       rt_dataset->frag_done[i],
+                       0,
+                       VK_SYNC_WAIT_COMPLETE,
+                       0) == VK_SUCCESS) {
+         continue;
+      }
+
+      if (debug_get_option_jt_rt_log())
+         mesa_logi("rtlog W %p %u %u", (void *)rt_dataset, rt_data_idx, i);
+
+      result = pvr_queue_add_geom_wait(device, queue, rt_dataset->frag_done[i]);
       if (result != VK_SUCCESS)
          return result;
    }

@@ -41,6 +41,7 @@
 #include "pvr_tex_state.h"
 #include "pvr_utrace.h"
 #include "util/os_misc.h"
+#include "util/u_debug.h"
 
 #define PVR_GLOBAL_FREE_LIST_INITIAL_SIZE (2U * 1024U * 1024U)
 #define PVR_GLOBAL_FREE_LIST_MAX_SIZE (256U * 1024U * 1024U)
@@ -58,6 +59,8 @@
  * been rounded up since the percentage is treated as an integer.
  */
 #define PVR_GLOBAL_FREE_LIST_GROW_THRESHOLD 13U
+
+DEBUG_GET_ONCE_NUM_OPTION(jt_fl_init, "PVR_JT_FL_INIT", 0)
 
 /* Default size in bytes used by pvr_CreateDevice() for setting up the
  * suballoc_general, suballoc_pds and suballoc_usc suballocators.
@@ -783,6 +786,9 @@ VkResult PVR_PER_ARCH(create_device)(struct pvr_physical_device *pdevice,
    result = pvr_init_null_pages(device);
    if (result != VK_SUCCESS)
       goto err_dec_device_count;
+
+   if (debug_get_option_jt_fl_init() > 0)
+      initial_free_list_size = debug_get_option_jt_fl_init() * 1024U * 1024U;
 
    result = pvr_free_list_create(device,
                                  initial_free_list_size,
