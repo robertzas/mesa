@@ -274,11 +274,11 @@ static void pvr_update_job_syncs(struct pvr_device *device,
    queue->last_job_signal_sync[submitted_job_type] = new_signal_sync;
 }
 
-DEBUG_GET_ONCE_BOOL_OPTION(jt_rt_wait, "PVR_JT_RT_WAIT", true)
+DEBUG_GET_ONCE_BOOL_OPTION(jt_rt_wait, "PVR_JT_RT_WAIT", false)
 DEBUG_GET_ONCE_BOOL_OPTION(jt_rt_log, "PVR_JT_RT_LOG", false)
 DEBUG_GET_ONCE_BOOL_OPTION(jt_rt_skip_done, "PVR_JT_RT_SKIP_DONE", false)
 DEBUG_GET_ONCE_BOOL_OPTION(jt_rt_any, "PVR_JT_RT_ANY", false)
-DEBUG_GET_ONCE_NUM_OPTION(jt_geom_lf, "PVR_JT_GEOM_LF", 0)
+DEBUG_GET_ONCE_NUM_OPTION(jt_geom_lf, "PVR_JT_GEOM_LF", 2)
 
 static VkResult pvr_queue_add_geom_wait(struct pvr_device *device,
                                         struct pvr_queue *queue,
