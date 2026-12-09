@@ -652,14 +652,14 @@ pvr_spm_setup_texture_state_words(struct pvr_device *device,
 /* FIXME: Can we dedup this with pvr_load_op_pds_data_create_and_upload() ? */
 static VkResult
 pvr_pds_bgnd_program_create_and_upload(struct pvr_device *device,
-                                       const struct pvr_bo *consts_buffer,
+                                       const struct pvr_suballoc_bo *consts_buffer,
                                        uint32_t const_shared_regs,
                                        struct pvr_pds_upload *pds_upload_out)
 {
    VkResult result;
 
    struct pdsc_texture_uniform_arguments args = {
-      .buffer_addr = consts_buffer->vma->dev_addr.addr,
+      .buffer_addr = consts_buffer->dev_addr.addr,
       .buffer_count = const_shared_regs,
    };
 
@@ -729,16 +729,15 @@ VkResult pvr_arch_spm_init_bgobj_state(
 
    consts_buffer_size = PVR_DW_TO_BYTES(pvr_uscgen_spm_load_data_size(&props));
 
-   result = pvr_bo_alloc(device,
-                         device->heaps.general_heap,
-                         consts_buffer_size,
-                         sizeof(uint32_t),
-                         PVR_BO_ALLOC_FLAG_CPU_MAPPED,
-                         &spm_bgobj_state->consts_buffer);
+   result = pvr_bo_suballoc(&device->suballoc_general,
+                            consts_buffer_size,
+                            sizeof(uint32_t),
+                            false,
+                            &spm_bgobj_state->consts_buffer);
    if (result != VK_SUCCESS)
       return result;
 
-   mem_ptr = spm_bgobj_state->consts_buffer->bo->map;
+   mem_ptr = pvr_bo_suballoc_get_map_addr(spm_bgobj_state->consts_buffer);
 
    for (unsigned u = 0; u < hw_render->tile_buffers_count; ++u) {
       unsigned tile_buffer_addr_location = pvr_uscgen_spm_buffer_data(u, true);
@@ -856,7 +855,7 @@ VkResult pvr_arch_spm_init_bgobj_state(
    return VK_SUCCESS;
 
 err_free_consts_buffer:
-   pvr_bo_free(device, spm_bgobj_state->consts_buffer);
+   pvr_bo_suballoc_free(spm_bgobj_state->consts_buffer);
 
    return result;
 }
