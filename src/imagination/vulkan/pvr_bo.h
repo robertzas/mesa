@@ -155,7 +155,7 @@ struct pvr_bo_cache {
    struct {
       struct pvr_winsys_heap *heap;
       uint64_t size;
-   } spare_keys[3];
+   } spare_keys[4];
 
    bool rt_enabled;
    uint32_t rt_target;

@@ -38,6 +38,7 @@
 
 #include "hwdef/rogue_hw_utils.h"
 #include "pvr_bo.h"
+#include "pvr_csb.h"
 #include "pvr_debug.h"
 #include "pvr_device.h"
 #include "pvr_dump.h"
@@ -621,7 +622,10 @@ void pvr_bo_spares_start(struct pvr_device *device)
          ALIGN_POT(allocators[i]->default_size,
                    allocators[i]->heap->page_size);
    }
-   cache->spare_key_count = ARRAY_SIZE(allocators);
+   cache->spare_keys[ARRAY_SIZE(allocators)].heap = device->heaps.general_heap;
+   cache->spare_keys[ARRAY_SIZE(allocators)].size =
+      ALIGN_POT(PVR_CMD_BUFFER_CSB_BO_SIZE, device->heaps.general_heap->page_size);
+   cache->spare_key_count = ARRAY_SIZE(allocators) + 1;
 
    cache->rt_enabled = false;
    cache->rt_target = (uint32_t)CLAMP(debug_get_option_jt_rt_spares(),
