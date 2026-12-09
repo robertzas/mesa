@@ -16,6 +16,8 @@
 #include "pvr_rogue_fw.h"
 #include "pvr_types.h"
 
+struct vk_sync;
+
 struct pvr_bo;
 struct pvr_device;
 struct pvr_free_list;
@@ -53,6 +55,8 @@ struct pvr_rt_dataset {
    bool need_frag;
 
    uint8_t rt_data_idx;
+
+   struct vk_sync *frag_done[ROGUE_NUM_RTDATAS];
 
    struct {
       pvr_dev_addr_t mta_dev_addr;

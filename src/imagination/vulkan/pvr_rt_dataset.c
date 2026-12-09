@@ -14,6 +14,7 @@
 #include "util/macros.h"
 #include "util/simple_mtx.h"
 #include "util/u_debug.h"
+#include "vk_sync.h"
 
 DEBUG_GET_ONCE_NUM_OPTION(jt_rt_cache, "PVR_JT_RT_CACHE", 32)
 
@@ -73,6 +74,11 @@ void pvr_render_target_dataset_destroy(struct pvr_rt_dataset *rt_dataset)
    struct pvr_device *device = rt_dataset->device;
 
    device->ws->ops->render_target_dataset_destroy(rt_dataset->ws_rt_dataset);
+
+   for (uint32_t i = 0; i < ARRAY_SIZE(rt_dataset->frag_done); i++) {
+      if (rt_dataset->frag_done[i])
+         vk_sync_destroy(&device->vk, rt_dataset->frag_done[i]);
+   }
 
    pvr_rt_datas_fini(rt_dataset);
    pvr_rt_tpc_data_fini(rt_dataset);
