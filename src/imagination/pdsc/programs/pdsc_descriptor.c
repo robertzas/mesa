@@ -106,6 +106,9 @@ void pdsc_patch_descriptor(pdsc_program *p,
          .patch_id = PVR_DESCRIPTOR_PATCH_ID_BUFFER_SRC1(i),
          .value = pdsc_doutd_src1_pack(p, &src1),
       };
+
+      if (!args->buffer[i].addr)
+         break;
    }
 
    struct pdsc_doutu_src0 sec_doutu = {
