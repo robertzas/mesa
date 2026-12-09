@@ -266,7 +266,8 @@ static inline bool try_back_prop_instr(struct pco_use *uses, pco_instr *instr)
 
    if (pco_ref_is_reg(*pdest_from) &&
        pco_ref_get_reg_class(*pdest_from) == PCO_REG_CLASS_PIXOUT) {
-      if (!debug_get_bool_option("PCO_JT_PIXOUT_PROP", true))
+      if (!debug_parse_bool_option(os_get_option_cached("PCO_JT_PIXOUT_PROP"),
+                                   true))
          return false;
 
       if (instr->op != PCO_OP_PCK && instr->op != PCO_OP_FADD &&
@@ -412,7 +413,8 @@ static inline bool can_fwd_prop_src(const pco_instr *to_instr,
  */
 static inline bool jt_pixout_fwd_ok(pco_instr *from_instr, pco_instr *to_instr)
 {
-   if (!debug_get_bool_option("PCO_JT_PIXOUT_PROP", true))
+   if (!debug_parse_bool_option(os_get_option_cached("PCO_JT_PIXOUT_PROP"),
+                                true))
       return false;
 
    if ((to_instr->op != PCO_OP_UNPCK && to_instr->op != PCO_OP_F16SOP) ||

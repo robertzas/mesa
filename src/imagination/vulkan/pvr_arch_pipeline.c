@@ -2563,9 +2563,11 @@ static bool pvr_jt_gfx_cache_enabled(void)
    static int enabled = -1;
 
    if (enabled < 0) {
-      enabled = debug_get_bool_option("PVR_JT_PIPELINE_CACHE", true) &&
-                !os_get_option("PCO_DEBUG_PRINT") &&
-                !os_get_option("PCO_DEBUG_FILE");
+      enabled =
+         debug_parse_bool_option(os_get_option_cached("PVR_JT_PIPELINE_CACHE"),
+                                 true) &&
+         !os_get_option_cached("PCO_DEBUG_PRINT") &&
+         !os_get_option_cached("PCO_DEBUG_FILE");
    }
 
    return enabled;
@@ -2573,7 +2575,7 @@ static bool pvr_jt_gfx_cache_enabled(void)
 
 static bool pvr_jt_skip_fs(uint32_t hash)
 {
-   const char *list = os_get_option("PVR_JT_SKIP_FS");
+   const char *list = os_get_option_cached("PVR_JT_SKIP_FS");
    bool invert;
 
    if (!list || !*list)
@@ -2604,7 +2606,9 @@ static bool pvr_jt_gfx_cache_log(void)
    static int log = -1;
 
    if (log < 0)
-      log = debug_get_bool_option("PVR_JT_PIPELINE_CACHE_LOG", false);
+      log = debug_parse_bool_option(
+         os_get_option_cached("PVR_JT_PIPELINE_CACHE_LOG"),
+         false);
 
    return log;
 }
@@ -2754,7 +2758,7 @@ pvr_jt_gfx_pipeline_hash(struct pvr_device *device,
    PVR_JT_HASH(&ctx, version);
 
    for (uint32_t i = 0; i < ARRAY_SIZE(opts); i++)
-      pvr_jt_hash_str(&ctx, os_get_option(opts[i]));
+      pvr_jt_hash_str(&ctx, os_get_option_cached(opts[i]));
    pvr_jt_hash_str(&ctx, getenv("PCO_JT_DITR_FENCE"));
 
    const bool features[] = {
@@ -3339,7 +3343,7 @@ jt_compiled:
       gfx_pipeline->jt_fs_hash = _mesa_hash_data(jt_bin.fs_bin, jt_bin.fs_size);
       gfx_pipeline->jt_skip = pvr_jt_skip_fs(gfx_pipeline->jt_fs_hash);
 
-      if (debug_get_bool_option("PVR_JT_SHDBG", false))
+      if (debug_parse_bool_option(os_get_option_cached("PVR_JT_SHDBG"), false))
          mesa_logi("jtshdbg fs size %u hit %d hash %08x skip %d",
                    jt_bin.fs_size,
                    jt_hit,

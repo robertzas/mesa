@@ -654,8 +654,12 @@ void pvr_bo_suballocator_init(struct pvr_suballocator *allocator,
       .device = device,
       .default_size = default_size,
       .heap = heap,
-      .jt_struct_cache = debug_get_bool_option("PVR_JT_SUBALLOC_CACHE", true),
-      .jt_prepay = debug_get_bool_option("PVR_JT_SUBALLOC_PREPAY", true),
+      .jt_struct_cache =
+         debug_parse_bool_option(os_get_option_cached("PVR_JT_SUBALLOC_CACHE"),
+                                 true),
+      .jt_prepay =
+         debug_parse_bool_option(os_get_option_cached("PVR_JT_SUBALLOC_PREPAY"),
+                                 true),
    };
 
    list_inithead(&allocator->jt_free_structs);

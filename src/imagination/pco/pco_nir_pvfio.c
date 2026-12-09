@@ -359,10 +359,12 @@ static bool lower_pfo_store(nir_builder *b,
       util_dynarray_append(&state->loads, nir_def_as_intrinsic(dst));
 
        input = nir_pad_vector(b, input, 4);
-       if (debug_get_bool_option("PCO_JT_F16SOP_SAT", true))
+       if (debug_parse_bool_option(os_get_option_cached("PCO_JT_F16SOP_SAT"),
+                                   true))
           input = nir_fsat(b, input);
        if (state->fs->jt_f16sop[rt] == 3) {
-          int bbl = debug_get_num_option("PCO_JT_AR_BBL", 0);
+          int bbl =
+             debug_parse_num_option(os_get_option_cached("PCO_JT_AR_BBL"), 0);
           if (bbl) {
              nir_def *bias = nir_imm_float(b, bbl * 0.5f / 255.0f);
              input = nir_vec4(b,

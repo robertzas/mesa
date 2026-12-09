@@ -987,7 +987,7 @@ static void jt_f16sop_rts(nir_shader *nir,
 
    if (nir->info.internal || !fs->ms_trivial ||
        fs->meta_present.color_write_enable || opts->logicop_enable ||
-       !debug_get_bool_option("PCO_JT_F16SOP", true))
+       !debug_parse_bool_option(os_get_option_cached("PCO_JT_F16SOP"), true))
       return;
 
    for (unsigned rt = 0; rt < ARRAY_SIZE(opts->rt); ++rt) {
@@ -1012,7 +1012,9 @@ static void jt_f16sop_rts(nir_shader *nir,
       } else if (r->alpha.dst_factor == PIPE_BLENDFACTOR_ZERO &&
                  r->rgb.src_factor == PIPE_BLENDFACTOR_SRC_ALPHA &&
                  r->alpha.src_factor == PIPE_BLENDFACTOR_ONE &&
-                  debug_get_bool_option("PCO_JT_F16SOP_AR", true)) {
+                 debug_parse_bool_option(
+                    os_get_option_cached("PCO_JT_F16SOP_AR"),
+                    true)) {
          fs->jt_f16sop[rt] = 3;
       } else {
          continue;
@@ -1339,7 +1341,8 @@ remat_load_const(nir_builder *b, nir_instr *instr, UNUSED void *cb_data)
 void pco_jt_promote_ubos(nir_shader *nir, pco_data *data)
 {
    pco_common_data *common = &data->common;
-   unsigned max_dwords = debug_get_num_option("PCO_JT_UBO_PROMOTE", 64);
+   unsigned max_dwords =
+      debug_parse_num_option(os_get_option_cached("PCO_JT_UBO_PROMOTE"), 64);
 
    if (!max_dwords || common->robust_buffer_access ||
        nir->info.stage == MESA_SHADER_COMPUTE)
@@ -1571,14 +1574,16 @@ static bool jt_preamble_ok(nir_function_impl *impl)
 
 bool pco_jt_opt_preamble(nir_shader *nir, pco_data *data)
 {
-   bool enabled = debug_get_bool_option("PVR_JT_PREAMBLE", true);
+   bool enabled =
+      debug_parse_bool_option(os_get_option_cached("PVR_JT_PREAMBLE"), true);
 
    if (!enabled || nir->info.stage != MESA_SHADER_FRAGMENT ||
        nir->info.internal || data->common.uses.preamble ||
        nir_shader_get_entrypoint(nir)->preamble)
       return false;
 
-   unsigned max = debug_get_num_option("PVR_JT_PREAMBLE_MAX", 16);
+   unsigned max =
+      debug_parse_num_option(os_get_option_cached("PVR_JT_PREAMBLE_MAX"), 16);
    if (!max)
       return false;
 
@@ -1617,7 +1622,9 @@ bool pco_jt_opt_preamble(nir_shader *nir, pco_data *data)
 
    if (!progress || !size[nir_preamble_class_general] || !pre ||
        !jt_preamble_ok(pre) ||
-       alu_count < debug_get_num_option("PVR_JT_PREAMBLE_MIN", 6)) {
+       alu_count <
+          debug_parse_num_option(os_get_option_cached("PVR_JT_PREAMBLE_MIN"),
+                                 6)) {
       ralloc_free(tmp);
       return false;
    }
@@ -1633,7 +1640,7 @@ bool pco_jt_opt_preamble(nir_shader *nir, pco_data *data)
    data->common.shareds += size[nir_preamble_class_general];
    data->fs.jt_preamble = true;
 
-   if (debug_get_bool_option("PVR_JT_SHDBG", false))
+   if (debug_parse_bool_option(os_get_option_cached("PVR_JT_SHDBG"), false))
       mesa_logi("jtpre size %u base %u alu %u",
                 data->common.preamble.count,
                 data->common.preamble.start,

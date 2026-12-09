@@ -971,7 +971,9 @@ static pco_instr *trans_blend_srcover(trans_ctx *tctx,
    for (unsigned u = 0; u < ARRAY_SIZE(t); ++u)
       t[u] = pco_ref_new_ssa32(func);
 
-    if (mode == 2 && debug_get_bool_option("PCO_JT_AR_INTERN", true)) {
+   if (mode == 2 &&
+       debug_parse_bool_option(os_get_option_cached("PCO_JT_AR_INTERN"),
+                               true)) {
       pco_ref i0 = pco_ref_hwreg(0, PCO_REG_CLASS_INTERN);
       pco_ref i1 = pco_ref_hwreg(1, PCO_REG_CLASS_INTERN);
        const char *jt_swap = getenv("PCO_JT_AR_SWAP");
@@ -1012,17 +1014,19 @@ static pco_instr *trans_blend_srcover(trans_ctx *tctx,
       default:
          break;
       }
-       jt_f16sop(tctx,
-                 tpl_ar[1],
-                 i0,
-                 pco_ref_null(),
-                 dst,
-                 (swap & 1) ? s2 : a,
-                 (swap & 1) ? a : s2,
-                 debug_get_bool_option("PCO_JT_AR_S3NULL", false)
-                    ? pco_ref_null()
-                    : pco_zero,
-                 pco_ref_null());
+      jt_f16sop(
+         tctx,
+         tpl_ar[1],
+         i0,
+         pco_ref_null(),
+         dst,
+         (swap & 1) ? s2 : a,
+         (swap & 1) ? a : s2,
+         debug_parse_bool_option(os_get_option_cached("PCO_JT_AR_S3NULL"),
+                                 false)
+            ? pco_ref_null()
+            : pco_zero,
+         pco_ref_null());
       if (only == 2)
          return pco_mbyp(&tctx->b, dest, dst, .rpt = 4);
       jt_f16sop(tctx,
@@ -1047,17 +1051,19 @@ static pco_instr *trans_blend_srcover(trans_ctx *tctx,
                        pco_ref_null());
    } else if (mode == 2) {
       jt_f16sop(tctx, tpl_ar[0], t[0], t[1], dst, a, r, g, pco_ref_null());
-       jt_f16sop(tctx,
-                 tpl_ar[1],
-                 t[2],
-                 pco_ref_null(),
-                 dst,
-                 a,
-                 bl,
-                 debug_get_bool_option("PCO_JT_AR_S3NULL", false)
-                    ? pco_ref_null()
-                    : pco_zero,
-                 pco_ref_null());
+      jt_f16sop(
+         tctx,
+         tpl_ar[1],
+         t[2],
+         pco_ref_null(),
+         dst,
+         a,
+         bl,
+         debug_parse_bool_option(os_get_option_cached("PCO_JT_AR_S3NULL"),
+                                 false)
+            ? pco_ref_null()
+            : pco_zero,
+         pco_ref_null());
    } else if (straight) {
       jt_f16sop(tctx, tpl[2], t[0], t[1], dst, a, r, g, pco_ref_null());
       jt_f16sop(tctx,
@@ -1540,7 +1546,9 @@ static pco_instr *trans_load_buffer(trans_ctx *tctx,
 
          if (jt_ubo->count && !(offset & 3) &&
              offset / 4 + chans <= jt_ubo->count) {
-            bool jt_mov = debug_get_bool_option("PCO_JT_UBO_MOV", true);
+            bool jt_mov =
+               debug_parse_bool_option(os_get_option_cached("PCO_JT_UBO_MOV"),
+                                       true);
             if (chans <= 4) {
                pco_ref src = pco_ref_hwreg_vec(jt_ubo->start + offset / 4,
                                                PCO_REG_CLASS_SHARED,
@@ -1623,7 +1631,8 @@ static pco_instr *trans_load_buffer(trans_ctx *tctx,
 
    pco_ref addr = pco_ref_new_ssa_addr(tctx->func);
 
-   if (!debug_get_bool_option("PCO_JT_UBO_ONEADD", true)) {
+   if (!debug_parse_bool_option(os_get_option_cached("PCO_JT_UBO_ONEADD"),
+                                true)) {
       pco_ref addr_comps_dyn_off[2];
       pco_ref_new_ssa_addr_comps(tctx->func, addr_comps_dyn_off);
 
@@ -5014,12 +5023,16 @@ pco_trans_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data, void *mem_ctx)
       .stage = shader->stage,
       .ftz32b =
          nir_is_rounding_mode_rtz(nir->info.float_controls_execution_mode, 32),
-      .jt_shared_temps = debug_get_bool_option("PCO_JT_SHARED_TEMPS", false),
+      .jt_shared_temps =
+         debug_parse_bool_option(os_get_option_cached("PCO_JT_SHARED_TEMPS"),
+                                 false),
    };
 
    if (shader->stage == MESA_SHADER_FRAGMENT)
-      tctx.olchk = !data->fs.uses.olchk_skip &&
-                   !debug_get_bool_option("PCO_JT_NO_OLCHK", false);
+      tctx.olchk =
+         !data->fs.uses.olchk_skip &&
+         !debug_parse_bool_option(os_get_option_cached("PCO_JT_NO_OLCHK"),
+                                  false);
 
    nir_foreach_function_with_impl (func, impl, nir) {
       bool olchk = tctx.olchk;
