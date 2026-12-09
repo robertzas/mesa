@@ -901,6 +901,7 @@ err_pvr_finish_pdsc_precomp_programs:
    pvr_device_finish_pdsc_precomp_programs(device);
 
 err_pvr_free_list_destroy:
+   pvr_bo_spares_stop(device);
    pvr_free_list_destroy(device->global_free_list);
 
 err_pvr_finish_null_pages:

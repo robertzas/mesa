@@ -245,12 +245,12 @@ static VkResult pvr_rt_vheap_rtc_data_init(struct pvr_device *device,
    alignment = MAX2(ROGUE_CR_PM_VHEAP_TABLE_BASE_ADDR_ALIGNMENT,
                     ROGUE_CR_TA_RTC_ADDR_BASE_ALIGNMENT);
 
-   result = pvr_bo_alloc(device,
-                         device->heaps.general_heap,
-                         vheap_size + rtc_size,
-                         alignment,
-                         PVR_BO_ALLOC_FLAG_GPU_UNCACHED,
-                         &rt_dataset->vheap_rtc_bo);
+   result = pvr_bo_alloc_rt(device,
+                            device->heaps.general_heap,
+                            vheap_size + rtc_size,
+                            alignment,
+                            PVR_BO_ALLOC_FLAG_GPU_UNCACHED,
+                            &rt_dataset->vheap_rtc_bo);
    if (result != VK_SUCCESS)
       return result;
 
@@ -326,12 +326,12 @@ static VkResult pvr_rt_tpc_data_init(struct pvr_device *device,
    tpc_size = ALIGN_POT(rt_dataset->tpc_size, ROGUE_TE_TPC_CACHE_LINE_SIZE) *
               pvr_jt_env("PVR_JT_ALLOC_MUL", 1);
 
-   return pvr_bo_alloc(device,
-                       device->heaps.general_heap,
-                       tpc_size,
-                       ROGUE_CR_TE_TPC_ADDR_BASE_ALIGNMENT,
-                       PVR_BO_ALLOC_FLAG_GPU_UNCACHED,
-                       &rt_dataset->tpc_bo);
+   return pvr_bo_alloc_rt(device,
+                          device->heaps.general_heap,
+                          tpc_size,
+                          ROGUE_CR_TE_TPC_ADDR_BASE_ALIGNMENT,
+                          PVR_BO_ALLOC_FLAG_GPU_UNCACHED,
+                          &rt_dataset->tpc_bo);
 }
 
 static uint32_t
@@ -428,12 +428,12 @@ static VkResult pvr_rt_mta_data_init(struct pvr_device *device,
       return VK_SUCCESS;
    }
 
-   result = pvr_bo_alloc(device,
-                         device->heaps.general_heap,
-                         mta_size * num_rt_datas,
-                         ROGUE_CR_PM_MTILE_ARRAY_BASE_ADDR_ALIGNMENT,
-                         PVR_BO_ALLOC_FLAG_GPU_UNCACHED,
-                         &rt_dataset->mta_bo);
+   result = pvr_bo_alloc_rt(device,
+                            device->heaps.general_heap,
+                            mta_size * num_rt_datas,
+                            ROGUE_CR_PM_MTILE_ARRAY_BASE_ADDR_ALIGNMENT,
+                            PVR_BO_ALLOC_FLAG_GPU_UNCACHED,
+                            &rt_dataset->mta_bo);
    if (result != VK_SUCCESS)
       return result;
 
@@ -462,13 +462,13 @@ pvr_rt_mlist_data_init(struct pvr_device *device,
    /* No known cores where the Mlist size could be 0 */
    assert(mlist_size > 0);
 
-   result = pvr_bo_alloc(device,
-                         device->heaps.general_heap,
-                         mlist_size * num_rt_datas,
-                         ROGUE_CR_PM_MTILE_ARRAY_BASE_ADDR_ALIGNMENT,
-                         PVR_BO_ALLOC_FLAG_GPU_UNCACHED |
-                            PVR_BO_ALLOC_FLAG_PM_FW_PROTECT,
-                         &rt_dataset->mlist_bo);
+   result = pvr_bo_alloc_rt(device,
+                            device->heaps.general_heap,
+                            mlist_size * num_rt_datas,
+                            ROGUE_CR_PM_MTILE_ARRAY_BASE_ADDR_ALIGNMENT,
+                            PVR_BO_ALLOC_FLAG_GPU_UNCACHED |
+                               PVR_BO_ALLOC_FLAG_PM_FW_PROTECT,
+                            &rt_dataset->mlist_bo);
    if (result != VK_SUCCESS)
       return result;
 
@@ -499,13 +499,13 @@ pvr_rt_rgn_headers_data_init(struct pvr_device *device,
                                          &rt_dataset->rgn_headers_stride,
                                          &rgn_headers_size);
 
-   result = pvr_bo_alloc(device,
-                         device->heaps.rgn_hdr_heap,
-                         rgn_headers_size * num_rt_datas *
-                            pvr_jt_env("PVR_JT_ALLOC_MUL", 1),
-                         ROGUE_CR_TE_PSGREGION_ADDR_BASE_ALIGNMENT,
-                         PVR_BO_ALLOC_FLAG_GPU_UNCACHED,
-                         &rt_dataset->rgn_headers_bo);
+   result = pvr_bo_alloc_rt(device,
+                            device->heaps.rgn_hdr_heap,
+                            rgn_headers_size * num_rt_datas *
+                               pvr_jt_env("PVR_JT_ALLOC_MUL", 1),
+                            ROGUE_CR_TE_PSGREGION_ADDR_BASE_ALIGNMENT,
+                            PVR_BO_ALLOC_FLAG_GPU_UNCACHED,
+                            &rt_dataset->rgn_headers_bo);
    if (result != VK_SUCCESS)
       return result;
 
@@ -675,15 +675,18 @@ VkResult pvr_arch_render_target_dataset_create(
     * the hardware. See the documentation of ROGUE_FREE_LIST_MAX_SIZE for more
     * details.
     */
-   result = pvr_free_list_create(device,
-                                 runtime_info->min_free_list_size,
-                                 runtime_info->min_free_list_size,
-                                 0 /* grow_size */,
-                                 0 /* grow_threshold */,
-                                 rt_dataset->global_free_list,
-                                 &rt_dataset->local_free_list);
-   if (result != VK_SUCCESS)
-      goto err_vk_free_rt_dataset;
+   rt_dataset->local_free_list = pvr_bo_spare_free_list_take(device);
+   if (!rt_dataset->local_free_list) {
+      result = pvr_free_list_create(device,
+                                    runtime_info->min_free_list_size,
+                                    runtime_info->min_free_list_size,
+                                    0 /* grow_size */,
+                                    0 /* grow_threshold */,
+                                    rt_dataset->global_free_list,
+                                    &rt_dataset->local_free_list);
+      if (result != VK_SUCCESS)
+         goto err_vk_free_rt_dataset;
+   }
 
    result = pvr_rt_vheap_rtc_data_init(device, rt_dataset, layers);
    if (result != VK_SUCCESS)

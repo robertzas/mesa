@@ -41,6 +41,7 @@
 #include "pvr_debug.h"
 #include "pvr_device.h"
 #include "pvr_dump.h"
+#include "pvr_free_list.h"
 #include "pvr_macros.h"
 #include "pvr_physical_device.h"
 #include "pvr_types.h"
@@ -327,6 +328,7 @@ DEBUG_GET_ONCE_BOOL_OPTION(jt_bo_cache, "PVR_JT_BO_CACHE", true)
 DEBUG_GET_ONCE_BOOL_OPTION(jt_bo_lru, "PVR_JT_BO_LRU", true)
 DEBUG_GET_ONCE_NUM_OPTION(jt_bo_cache_mb, "PVR_JT_BO_CACHE_MB", 32)
 DEBUG_GET_ONCE_NUM_OPTION(jt_bo_spares, "PVR_JT_BO_SPARES", 8)
+DEBUG_GET_ONCE_NUM_OPTION(jt_rt_spares, "PVR_JT_RT_SPARES", 4)
 
 static void pvr_bo_destroy(struct pvr_device *device, struct pvr_bo *pvr_bo);
 static bool pvr_bo_cache_put(struct pvr_device *device, struct pvr_bo *pvr_bo);
@@ -451,6 +453,96 @@ static bool pvr_bo_cache_spare_low(struct pvr_bo_cache *cache,
    return false;
 }
 
+static void pvr_bo_spare_wake(struct pvr_bo_cache *cache)
+{
+   mtx_lock(&cache->spare_mtx);
+   cache->spare_wake = true;
+   cnd_signal(&cache->spare_cnd);
+   mtx_unlock(&cache->spare_mtx);
+}
+
+static void pvr_bo_spare_rt_fill(struct pvr_device *device)
+{
+   struct pvr_bo_cache *cache = &device->bo_cache;
+   const uint32_t min_size =
+      device->pdevice->dev_runtime_info.min_free_list_size;
+
+   while (!p_atomic_read(&cache->spare_stop)) {
+      struct pvr_free_list *free_list;
+      bool need;
+
+      simple_mtx_lock(&cache->mtx);
+      need = cache->rt_fl_count < cache->rt_target;
+      simple_mtx_unlock(&cache->mtx);
+
+      if (!need)
+         break;
+
+      if (pvr_free_list_create(device,
+                               min_size,
+                               min_size,
+                               0,
+                               0,
+                               device->global_free_list,
+                               &free_list) != VK_SUCCESS) {
+         break;
+      }
+
+      simple_mtx_lock(&cache->mtx);
+      if (cache->rt_fl_count < cache->rt_target) {
+         cache->rt_fl[cache->rt_fl_count++] = free_list;
+         free_list = NULL;
+      }
+      simple_mtx_unlock(&cache->mtx);
+
+      if (free_list) {
+         pvr_free_list_destroy(free_list);
+         break;
+      }
+   }
+
+   for (uint32_t i = 0; i < PVR_BO_RT_SPARE_KEYS; i++) {
+      while (!p_atomic_read(&cache->spare_stop)) {
+         struct pvr_winsys_heap *heap;
+         uint64_t size, alignment, flags;
+         struct pvr_bo *pvr_bo;
+         bool need;
+
+         simple_mtx_lock(&cache->mtx);
+         heap = cache->rt_keys[i].heap;
+         size = cache->rt_keys[i].size;
+         alignment = cache->rt_keys[i].alignment;
+         flags = cache->rt_keys[i].flags;
+         need = heap && cache->rt_keys[i].count < cache->rt_target;
+         simple_mtx_unlock(&cache->mtx);
+
+         if (!need)
+            break;
+
+         if (pvr_bo_create(device, heap, size, alignment, flags, &pvr_bo) !=
+             VK_SUCCESS) {
+            break;
+         }
+
+         simple_mtx_lock(&cache->mtx);
+         if (cache->rt_keys[i].heap == heap &&
+             cache->rt_keys[i].size == size &&
+             cache->rt_keys[i].alignment == alignment &&
+             cache->rt_keys[i].flags == flags &&
+             cache->rt_keys[i].count < cache->rt_target) {
+            cache->rt_keys[i].bos[cache->rt_keys[i].count++] = pvr_bo;
+            pvr_bo = NULL;
+         }
+         simple_mtx_unlock(&cache->mtx);
+
+         if (pvr_bo) {
+            pvr_bo_destroy(device, pvr_bo);
+            break;
+         }
+      }
+   }
+}
+
 static int pvr_bo_spare_thread(void *data)
 {
    struct pvr_device *device = data;
@@ -497,6 +589,9 @@ static int pvr_bo_spare_thread(void *data)
          }
       }
 
+      if (p_atomic_read(&cache->rt_enabled))
+         pvr_bo_spare_rt_fill(device);
+
       mtx_lock(&cache->spare_mtx);
       while (!cache->spare_wake && !cache->spare_stop)
          cnd_wait(&cache->spare_cnd, &cache->spare_mtx);
@@ -528,6 +623,14 @@ void pvr_bo_spares_start(struct pvr_device *device)
    }
    cache->spare_key_count = ARRAY_SIZE(allocators);
 
+   cache->rt_enabled = false;
+   cache->rt_target = (uint32_t)CLAMP(debug_get_option_jt_rt_spares(),
+                                      0,
+                                      PVR_BO_RT_SPARE_MAX);
+   cache->rt_clock = 0;
+   cache->rt_fl_count = 0;
+   memset(cache->rt_keys, 0, sizeof(cache->rt_keys));
+
    cache->spare_stop = false;
    cache->spare_wake = false;
    mtx_init(&cache->spare_mtx, mtx_plain);
@@ -558,7 +661,98 @@ void pvr_bo_spares_stop(struct pvr_device *device)
    thrd_join(cache->spare_thread, NULL);
    cnd_destroy(&cache->spare_cnd);
    mtx_destroy(&cache->spare_mtx);
+
+   for (uint32_t i = 0; i < cache->rt_fl_count; i++)
+      pvr_free_list_destroy(cache->rt_fl[i]);
+   cache->rt_fl_count = 0;
+
+   for (uint32_t i = 0; i < PVR_BO_RT_SPARE_KEYS; i++) {
+      for (uint32_t j = 0; j < cache->rt_keys[i].count; j++)
+         pvr_bo_destroy(device, cache->rt_keys[i].bos[j]);
+      cache->rt_keys[i].count = 0;
+      cache->rt_keys[i].heap = NULL;
+   }
    cache->spare_running = false;
+}
+
+struct pvr_free_list *pvr_bo_spare_free_list_take(struct pvr_device *device)
+{
+   struct pvr_bo_cache *cache = &device->bo_cache;
+   struct pvr_free_list *free_list = NULL;
+
+   if (!cache->spare_running || !cache->rt_target)
+      return NULL;
+
+   simple_mtx_lock(&cache->mtx);
+   p_atomic_set(&cache->rt_enabled, true);
+   if (cache->rt_fl_count)
+      free_list = cache->rt_fl[--cache->rt_fl_count];
+   simple_mtx_unlock(&cache->mtx);
+
+   pvr_bo_spare_wake(cache);
+
+   return free_list;
+}
+
+VkResult pvr_bo_alloc_rt(struct pvr_device *device,
+                         struct pvr_winsys_heap *heap,
+                         uint64_t size,
+                         uint64_t alignment,
+                         uint64_t flags,
+                         struct pvr_bo **const pvr_bo_out)
+{
+   struct pvr_bo_cache *cache = &device->bo_cache;
+   struct pvr_bo *evicted[PVR_BO_RT_SPARE_MAX];
+   uint32_t evicted_count = 0;
+   struct pvr_bo *found = NULL;
+   uint32_t victim = 0;
+   uint32_t i;
+
+   if (!cache->spare_running || !cache->rt_target ||
+       (flags & (PVR_BO_ALLOC_FLAG_CPU_MAPPED | PVR_BO_ALLOC_FLAG_NO_ZERO)) ||
+       size > PVR_BO_RT_SPARE_MAX_SIZE) {
+      return pvr_bo_alloc(device, heap, size, alignment, flags, pvr_bo_out);
+   }
+
+   simple_mtx_lock(&cache->mtx);
+   for (i = 0; i < PVR_BO_RT_SPARE_KEYS; i++) {
+      if (cache->rt_keys[i].heap == heap && cache->rt_keys[i].size == size &&
+          cache->rt_keys[i].alignment == alignment &&
+          cache->rt_keys[i].flags == flags) {
+         break;
+      }
+      if (cache->rt_keys[i].used < cache->rt_keys[victim].used)
+         victim = i;
+   }
+
+   if (i == PVR_BO_RT_SPARE_KEYS) {
+      i = victim;
+      for (uint32_t j = 0; j < cache->rt_keys[i].count; j++)
+         evicted[evicted_count++] = cache->rt_keys[i].bos[j];
+      cache->rt_keys[i].heap = heap;
+      cache->rt_keys[i].size = size;
+      cache->rt_keys[i].alignment = alignment;
+      cache->rt_keys[i].flags = flags;
+      cache->rt_keys[i].count = 0;
+   }
+
+   cache->rt_keys[i].used = ++cache->rt_clock;
+   if (cache->rt_keys[i].count)
+      found = cache->rt_keys[i].bos[--cache->rt_keys[i].count];
+   p_atomic_set(&cache->rt_enabled, true);
+   simple_mtx_unlock(&cache->mtx);
+
+   for (uint32_t j = 0; j < evicted_count; j++)
+      pvr_bo_destroy(device, evicted[j]);
+
+   pvr_bo_spare_wake(cache);
+
+   if (found) {
+      *pvr_bo_out = found;
+      return VK_SUCCESS;
+   }
+
+   return pvr_bo_create(device, heap, size, alignment, flags, pvr_bo_out);
 }
 
 static bool pvr_bo_cache_put(struct pvr_device *device, struct pvr_bo *pvr_bo)

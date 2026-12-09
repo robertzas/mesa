@@ -129,6 +129,11 @@ struct pvr_suballoc_bo {
 #define PVR_BO_ALLOC_FLAG_NO_ZERO BITFIELD_BIT(4U)
 
 #define PVR_BO_CACHE_BUCKETS 8U
+#define PVR_BO_RT_SPARE_MAX 16U
+#define PVR_BO_RT_SPARE_KEYS 8U
+#define PVR_BO_RT_SPARE_MAX_SIZE (64ULL * 1024ULL)
+
+struct pvr_free_list;
 
 struct pvr_bo_cache {
    simple_mtx_t mtx;
@@ -151,12 +156,34 @@ struct pvr_bo_cache {
       struct pvr_winsys_heap *heap;
       uint64_t size;
    } spare_keys[3];
+
+   bool rt_enabled;
+   uint32_t rt_target;
+   uint32_t rt_clock;
+   uint32_t rt_fl_count;
+   struct pvr_free_list *rt_fl[PVR_BO_RT_SPARE_MAX];
+   struct {
+      struct pvr_winsys_heap *heap;
+      uint64_t size;
+      uint64_t alignment;
+      uint64_t flags;
+      uint32_t used;
+      uint32_t count;
+      struct pvr_bo *bos[PVR_BO_RT_SPARE_MAX];
+   } rt_keys[PVR_BO_RT_SPARE_KEYS];
 };
 
 void pvr_bo_cache_init(struct pvr_bo_cache *cache);
 void pvr_bo_cache_finish(struct pvr_device *device);
 void pvr_bo_spares_start(struct pvr_device *device);
 void pvr_bo_spares_stop(struct pvr_device *device);
+struct pvr_free_list *pvr_bo_spare_free_list_take(struct pvr_device *device);
+VkResult pvr_bo_alloc_rt(struct pvr_device *device,
+                         struct pvr_winsys_heap *heap,
+                         uint64_t size,
+                         uint64_t alignment,
+                         uint64_t flags,
+                         struct pvr_bo **const pvr_bo_out);
 
 VkResult pvr_bo_alloc(struct pvr_device *device,
                       struct pvr_winsys_heap *heap,
