@@ -2573,6 +2573,19 @@ static bool pvr_jt_gfx_cache_enabled(void)
    return enabled;
 }
 
+static bool pvr_jt_fs_is_empty(nir_shader *nir)
+{
+   if (!debug_parse_bool_option(os_get_option_cached("PVR_JT_EMPTY_FS"), true))
+      return false;
+
+   nir_foreach_block (block, nir_shader_get_entrypoint(nir)) {
+      if (!exec_list_is_empty(&block->instr_list))
+         return false;
+   }
+
+   return true;
+}
+
 static bool pvr_jt_skip_fs(uint32_t hash)
 {
    const char *list = os_get_option_cached("PVR_JT_SKIP_FS");
@@ -3213,6 +3226,10 @@ pvr_graphics_pipeline_compile(struct pvr_device *const device,
          pco_jt_opt_preamble(nir_shaders[stage], &shader_data[stage]);
    }
 
+   if (!build_fs_passthrough && nir_shaders[MESA_SHADER_FRAGMENT] &&
+       pvr_jt_fs_is_empty(nir_shaders[MESA_SHADER_FRAGMENT]))
+      build_fs_passthrough = true;
+
    if (!pCreateInfo->renderPass)
       pvr_arch_destroy_mrt_setup(device, &mrt_setup);
 
@@ -3344,11 +3361,13 @@ jt_compiled:
       gfx_pipeline->jt_skip = pvr_jt_skip_fs(gfx_pipeline->jt_fs_hash);
 
       if (debug_parse_bool_option(os_get_option_cached("PVR_JT_SHDBG"), false))
-         mesa_logi("jtshdbg fs size %u hit %d hash %08x skip %d",
+         mesa_logi("jtshdbg fs size %u hit %d hash %08x skip %d pt %d pass %u",
                    jt_bin.fs_size,
                    jt_hit,
                    gfx_pipeline->jt_fs_hash,
-                   gfx_pipeline->jt_skip);
+                   gfx_pipeline->jt_skip,
+                   jt_bin.fs_passthrough,
+                   fragment_state->pass_type);
    }
 
    struct vk_pipeline_robustness_state vs_rs;
