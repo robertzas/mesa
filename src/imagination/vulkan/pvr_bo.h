@@ -129,6 +129,7 @@ struct pvr_suballoc_bo {
 #define PVR_BO_ALLOC_FLAG_NO_ZERO BITFIELD_BIT(4U)
 
 #define PVR_BO_CACHE_BUCKETS 8U
+#define PVR_BO_CACHE_LISTS 64U
 #define PVR_BO_RT_SPARE_MAX 16U
 #define PVR_BO_RT_SPARE_KEYS 8U
 #define PVR_BO_RT_SPARE_MAX_SIZE (64ULL * 1024ULL)
@@ -139,9 +140,10 @@ struct pvr_bo_cache {
    simple_mtx_t mtx;
    bool enabled;
    bool lru;
+   bool hash;
    uint64_t size;
    uint64_t max_size;
-   struct list_head buckets[PVR_BO_CACHE_BUCKETS];
+   struct list_head buckets[PVR_BO_CACHE_LISTS];
    struct list_head lru_list;
 
    thrd_t spare_thread;
@@ -214,6 +216,7 @@ struct pvr_suballoc_arena_block;
 struct pvr_suballoc_arena {
    const VkAllocationCallbacks *alloc;
    bool enabled;
+   uint32_t chunk_size;
    struct {
       struct pvr_suballocator *allocator;
       struct pvr_suballoc_bo *chunk;

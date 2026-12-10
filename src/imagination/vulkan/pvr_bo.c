@@ -327,6 +327,7 @@ static inline void pvr_bo_free_bo(const struct pvr_device *const device,
 
 DEBUG_GET_ONCE_BOOL_OPTION(jt_bo_cache, "PVR_JT_BO_CACHE", true)
 DEBUG_GET_ONCE_BOOL_OPTION(jt_bo_lru, "PVR_JT_BO_LRU", true)
+DEBUG_GET_ONCE_BOOL_OPTION(jt_bo_cache_hash, "PVR_JT_BO_CACHE_HASH", true)
 DEBUG_GET_ONCE_NUM_OPTION(jt_bo_cache_mb, "PVR_JT_BO_CACHE_MB", 32)
 DEBUG_GET_ONCE_NUM_OPTION(jt_bo_spares, "PVR_JT_BO_SPARES", 8)
 DEBUG_GET_ONCE_NUM_OPTION(jt_rt_spares, "PVR_JT_RT_SPARES", 4)
@@ -346,8 +347,16 @@ static VkResult pvr_bo_create(struct pvr_device *device,
 
 #define PVR_BO_CACHE_MAX_BO_SIZE (4096ULL << (PVR_BO_CACHE_BUCKETS - 1U))
 
-static inline uint32_t pvr_bo_cache_bucket(uint64_t size)
+static inline uint32_t pvr_bo_cache_bucket(const struct pvr_bo_cache *cache,
+                                           const struct pvr_winsys_heap *heap,
+                                           uint64_t size)
 {
+   if (cache->hash) {
+      return (((uint32_t)(uintptr_t)heap >> 4) ^ (uint32_t)(size >> 12)) *
+                0x9e3779b1U >>
+             26;
+   }
+
    return MIN2(util_logbase2_64(MAX2(size, 4096ULL)) - 12U,
                PVR_BO_CACHE_BUCKETS - 1U);
 }
@@ -357,12 +366,13 @@ void pvr_bo_cache_init(struct pvr_bo_cache *cache)
    simple_mtx_init(&cache->mtx, mtx_plain);
    cache->enabled = debug_get_option_jt_bo_cache();
    cache->lru = debug_get_option_jt_bo_lru();
+   cache->hash = debug_get_option_jt_bo_cache_hash();
    cache->spare_running = false;
    cache->spare_key_count = 0;
    cache->size = 0;
    cache->max_size = (uint64_t)CLAMP(debug_get_option_jt_bo_cache_mb(), 0, 1024)
                      << 20;
-   for (uint32_t i = 0; i < PVR_BO_CACHE_BUCKETS; i++)
+   for (uint32_t i = 0; i < PVR_BO_CACHE_LISTS; i++)
       list_inithead(&cache->buckets[i]);
    list_inithead(&cache->lru_list);
 }
@@ -383,7 +393,7 @@ static struct pvr_bo *pvr_bo_cache_get(struct pvr_device *device,
    simple_mtx_lock(&cache->mtx);
    list_for_each_entry (struct pvr_bo,
                         pvr_bo,
-                        &cache->buckets[pvr_bo_cache_bucket(size)],
+                        &cache->buckets[pvr_bo_cache_bucket(cache, heap, size)],
                         link) {
       if (pvr_bo->alloc_size == size && pvr_bo->alloc_flags == flags &&
           pvr_bo->vma->heap == heap &&
@@ -422,7 +432,7 @@ static uint32_t pvr_bo_cache_count_locked(struct pvr_bo_cache *cache,
 
    list_for_each_entry (struct pvr_bo,
                         pvr_bo,
-                        &cache->buckets[pvr_bo_cache_bucket(size)],
+                        &cache->buckets[pvr_bo_cache_bucket(cache, heap, size)],
                         link) {
       if (pvr_bo->alloc_size == size && pvr_bo->alloc_flags == flags &&
           pvr_bo->vma->heap == heap && ++count >= limit) {
@@ -788,7 +798,9 @@ static bool pvr_bo_cache_put(struct pvr_device *device, struct pvr_bo *pvr_bo)
 
    if (cache->size + pvr_bo->alloc_size <= cache->max_size) {
       list_add(&pvr_bo->link,
-               &cache->buckets[pvr_bo_cache_bucket(pvr_bo->alloc_size)]);
+               &cache->buckets[pvr_bo_cache_bucket(cache,
+                                                   pvr_bo->vma->heap,
+                                                   pvr_bo->alloc_size)]);
       list_add(&pvr_bo->lru_link, &cache->lru_list);
       cache->size += pvr_bo->alloc_size;
       cached = true;
@@ -1011,7 +1023,7 @@ void pvr_bo_cache_finish(struct pvr_device *device)
 {
    struct pvr_bo_cache *cache = &device->bo_cache;
 
-   for (uint32_t i = 0; i < PVR_BO_CACHE_BUCKETS; i++) {
+   for (uint32_t i = 0; i < PVR_BO_CACHE_LISTS; i++) {
       list_for_each_entry_safe (struct pvr_bo, pvr_bo, &cache->buckets[i], link) {
          list_del(&pvr_bo->link);
          pvr_bo_destroy(device, pvr_bo);
@@ -1362,7 +1374,6 @@ void *pvr_bo_suballoc_get_map_addr(const struct pvr_suballoc_bo *suballoc_bo)
    return (uint8_t *)pvr_bo->bo->map + suballoc_bo->offset;
 }
 
-#define PVR_SUBALLOC_ARENA_CHUNK 8192U
 #define PVR_SUBALLOC_ARENA_BLOCK 128U
 
 struct pvr_suballoc_arena_block {
@@ -1371,6 +1382,7 @@ struct pvr_suballoc_arena_block {
 };
 
 DEBUG_GET_ONCE_BOOL_OPTION(jt_upload_arena, "PVR_JT_UPLOAD_ARENA", true)
+DEBUG_GET_ONCE_NUM_OPTION(jt_arena_chunk_kb, "PVR_JT_ARENA_CHUNK_KB", 32)
 
 void pvr_suballoc_arena_init(struct pvr_suballoc_arena *arena,
                              const VkAllocationCallbacks *alloc)
@@ -1378,6 +1390,8 @@ void pvr_suballoc_arena_init(struct pvr_suballoc_arena *arena,
    memset(arena, 0, sizeof(*arena));
    arena->alloc = alloc;
    arena->enabled = debug_get_option_jt_upload_arena();
+   arena->chunk_size =
+      (uint32_t)CLAMP(debug_get_option_jt_arena_chunk_kb(), 4, 64) * 1024U;
    list_inithead(&arena->blocks);
    arena->cur_used = PVR_SUBALLOC_ARENA_BLOCK;
 }
@@ -1449,7 +1463,7 @@ VkResult pvr_suballoc_arena_alloc(struct pvr_suballoc_arena *arena,
    align = MAX2(align, cache_line_size);
    aligned_size = ALIGN_POT(size, align);
 
-   if (arena->enabled && aligned_size <= PVR_SUBALLOC_ARENA_CHUNK / 4) {
+   if (arena->enabled && aligned_size <= arena->chunk_size / 4) {
       for (slot = 0; slot < ARRAY_SIZE(arena->slots); slot++) {
          if (arena->slots[slot].allocator == allocator ||
              !arena->slots[slot].allocator) {
@@ -1483,7 +1497,7 @@ VkResult pvr_suballoc_arena_alloc(struct pvr_suballoc_arena *arena,
 
    if (!chunk || offset + aligned_size > chunk->size) {
       result = pvr_bo_suballoc(allocator,
-                               PVR_SUBALLOC_ARENA_CHUNK,
+                               arena->chunk_size,
                                align,
                                false,
                                &chunk);
