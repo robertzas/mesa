@@ -14,6 +14,7 @@
 #include "pco_builder.h"
 #include "pco_internal.h"
 #include "util/macros.h"
+#include "util/u_debug.h"
 
 #include <stdbool.h>
 
@@ -27,6 +28,8 @@ bool pco_schedule(pco_shader *shader)
 {
    bool progress = false;
    pco_builder b;
+   bool itr_wdf =
+      debug_parse_num_option(os_get_option_cached("PCO_JT_ITRFOLD"), 3) & 1;
 
    pco_foreach_func_in_shader (func, shader) {
       pco_foreach_instr_in_func_safe (instr, func) {
@@ -46,7 +49,11 @@ bool pco_schedule(pco_shader *shader)
                pco_instr_set_idf(instr, false);
             }
 
-            pco_wdf(&b, *psrc);
+            if (itr_wdf &&
+                (instr->op == PCO_OP_DITR || instr->op == PCO_OP_DITRP))
+               pco_instr_set_sched(instr, PCO_SCHED_WDF);
+            else
+               pco_wdf(&b, *psrc);
 
             progress = true;
             break;

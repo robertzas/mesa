@@ -658,6 +658,88 @@ static inline bool pco_opt_fold_sat(pco_shader *shader)
    return progress;
 }
 
+static inline bool pco_opt_fold_itr_sat(pco_shader *shader)
+{
+   if (!(debug_parse_num_option(os_get_option_cached("PCO_JT_ITRFOLD"), 3) &
+         2))
+      return false;
+
+   bool progress = false;
+
+   pco_foreach_func_in_shader (func, shader) {
+      void *mem_ctx = ralloc_context(NULL);
+      pco_instr **writes =
+         rzalloc_array_size(mem_ctx, sizeof(*writes), func->next_ssa);
+      pco_instr **sat_use =
+         rzalloc_array_size(mem_ctx, sizeof(*sat_use), func->next_ssa);
+      unsigned *num_uses =
+         rzalloc_array_size(mem_ctx, sizeof(*num_uses), func->next_ssa);
+      unsigned *comp_uses =
+         rzalloc_array_size(mem_ctx, sizeof(*comp_uses), func->next_ssa);
+      bool *bad = rzalloc_array_size(mem_ctx, sizeof(*bad), func->next_ssa);
+
+      pco_foreach_instr_in_func (instr, func) {
+         pco_foreach_instr_dest_ssa (pdest, instr) {
+            writes[pdest->val] = instr;
+         }
+
+         pco_foreach_instr_src_ssa (psrc, instr) {
+            ++num_uses[psrc->val];
+         }
+
+         if (instr->op == PCO_OP_FADD && pco_instr_get_sat(instr) &&
+             pco_ref_is_ssa(instr->src[0]) &&
+             !pco_ref_has_mods_set(instr->src[0]) &&
+             pco_refs_are_equal(instr->src[1], pco_zero, true) &&
+             pco_ref_is_ssa(instr->dest[0]) &&
+             !pco_ref_has_mods_set(instr->dest[0])) {
+            sat_use[instr->src[0].val] = instr;
+         }
+      }
+
+      pco_foreach_instr_in_func (instr, func) {
+         if (instr->op != PCO_OP_COMP || !pco_ref_is_ssa(instr->src[0]))
+            continue;
+
+         unsigned v = instr->src[0].val;
+         unsigned c = instr->dest[0].val;
+         ++comp_uses[v];
+         if (num_uses[c] != 1 || !sat_use[c] ||
+             pco_ref_get_bits(sat_use[c]->dest[0]) !=
+                pco_ref_get_bits(instr->dest[0]) ||
+             pco_ref_get_chans(sat_use[c]->dest[0]) != 1) {
+            bad[v] = true;
+         }
+      }
+
+      pco_foreach_instr_in_func_safe (instr, func) {
+         if (instr->op != PCO_OP_COMP || !pco_ref_is_ssa(instr->src[0]))
+            continue;
+
+         unsigned v = instr->src[0].val;
+         pco_instr *def = writes[v];
+         if (!def || (def->op != PCO_OP_DITR && def->op != PCO_OP_DITRP) ||
+             pco_instr_get_f16(def) || bad[v] || !num_uses[v] ||
+             num_uses[v] != comp_uses[v] ||
+             pco_ref_get_bits(def->dest[0]) != 32) {
+            continue;
+         }
+
+         pco_instr_set_sat(def, true);
+
+         pco_instr *fsat = sat_use[instr->dest[0].val];
+         instr->dest[0] = fsat->dest[0];
+         pco_instr_delete(fsat);
+
+         progress = true;
+      }
+
+      ralloc_free(mem_ctx);
+   }
+
+   return progress;
+}
+
 bool pco_opt(pco_shader *shader)
 {
    bool progress = false;
@@ -665,6 +747,7 @@ bool pco_opt(pco_shader *shader)
 
    PCO_PASS(progress, shader, pco_opt_prep_mods, &ctx);
    PCO_PASS(progress, shader, pco_opt_fold_sat);
+   PCO_PASS(progress, shader, pco_opt_fold_itr_sat);
    PCO_PASS(progress, shader, pco_opt_back_prop);
    PCO_PASS(progress, shader, pco_opt_fwd_prop);
    /* TODO: Track whether there are any comp instructions referencing hw
