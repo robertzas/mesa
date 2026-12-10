@@ -40,6 +40,9 @@ struct pvr_queue {
    struct vk_sync *next_job_wait_sync[PVR_JOB_TYPE_MAX];
    struct vk_sync *chain_sync;
    uint32_t chain_copy_mask;
+
+   struct vk_sync *sync_pool[32];
+   uint32_t sync_pool_count;
 };
 
 VK_DEFINE_HANDLE_CASTS(pvr_queue, vk.base, VkQueue, VK_OBJECT_TYPE_QUEUE)
