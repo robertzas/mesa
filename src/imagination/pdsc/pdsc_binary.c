@@ -102,6 +102,8 @@ void pdsc_finalize_program(pdsc_program *p)
       fputs("binary after pdsc_finalize_program:\n", stdout);
       pdsc_print_binary(stdout, p);
    }
+
+   pdsc_build_const_index(p);
 }
 
 static void pdsc_decode_instr(pdsc_program *p, uint32_t packed)
@@ -316,5 +318,6 @@ pdsc_program *pdsc_deserialize(void *mem_ctx, struct blob_reader *blob)
    pdsc_deserialize_names(blob, p, &p->ptemp_names);
 #endif /* MESA_DEBUG */
 
+   pdsc_build_const_index(p);
    return p;
 }

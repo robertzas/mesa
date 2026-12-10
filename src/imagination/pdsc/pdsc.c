@@ -352,6 +352,14 @@ void pdsc_patch_program(pdsc_program *p,
                         const pdsc_patch patches[num_patches],
                         uint32_t *const_buffer)
 {
+   if (const_buffer && !PDSC_DEBUG(PRINT)) {
+      pdsc_ensure_const_index(p);
+      for (unsigned u = 0; u < num_patches; ++u)
+         pdsc_write_const(p, const_buffer, patches[u].patch_id,
+                          patches[u].value);
+      return;
+   }
+
    for (unsigned u = 0; u < num_patches; ++u) {
       const pdsc_patch *patch = &patches[u];
       assert(patch->patch_id != PDSC_CONST_PATCH_ID_NONE);

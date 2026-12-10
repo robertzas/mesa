@@ -518,6 +518,7 @@ typedef struct _pdsc_program {
    struct util_dynarray saved_refs;
    struct util_dynarray const_patch_ids;
    uint8_t const_index_of[PDSC_MAX_CONSTS];
+   BITSET_DECLARE(const_64_of, PDSC_MAX_CONSTS);
    bool const_index_valid;
 
    struct util_dynarray const_types;
@@ -594,39 +595,60 @@ static inline uint8_t pdsc_get_const_patch_id(const pdsc_program *p,
 }
 
 #define PDSC_CONST_INDEX_NOT_FOUND PDSC_MAX_CONSTS
+static inline void pdsc_build_const_index(pdsc_program *p)
+{
+   memset(p->const_index_of, PDSC_CONST_INDEX_NOT_FOUND,
+          sizeof(p->const_index_of));
+   BITSET_ZERO(p->const_64_of);
+   unsigned n = util_dynarray_num_elements(&p->const_patch_ids, uint8_t);
+   const uint8_t *ids = util_dynarray_begin(&p->const_patch_ids);
+   for (unsigned i = n; i-- > 0;) {
+      uint8_t id = ids[i];
+      if (!id || id > PDSC_MAX_CONSTS)
+         continue;
+
+      p->const_index_of[id - 1] = i;
+      if (!(i & 1) && i + 1 < n && ids[i + 1] == PDSC_CONST_PATCH_ID_64BIT)
+         BITSET_SET(p->const_64_of, id - 1);
+      else
+         BITSET_CLEAR(p->const_64_of, id - 1);
+   }
+   p->const_index_valid = true;
+}
+
+static inline void pdsc_ensure_const_index(const pdsc_program *p)
+{
+   if (unlikely(!p->const_index_valid))
+      pdsc_build_const_index((pdsc_program *)p);
+}
+
 static inline uint8_t pdsc_get_const_index(const pdsc_program *p,
                                            uint8_t patch_id)
 {
    assert(patch_id < PDSC_MAX_CONSTS);
-   if (unlikely(!p->const_index_valid)) {
-      pdsc_program *mp = (pdsc_program *)p;
-      memset(mp->const_index_of, PDSC_CONST_INDEX_NOT_FOUND,
-             sizeof(mp->const_index_of));
-      unsigned n = util_dynarray_num_elements(&p->const_patch_ids, uint8_t);
-      for (unsigned i = n; i-- > 0;) {
-         uint8_t id = *util_dynarray_element(&p->const_patch_ids, uint8_t, i);
-         if (id && id <= PDSC_MAX_CONSTS)
-            mp->const_index_of[id - 1] = i;
-      }
-      mp->const_index_valid = true;
-   }
-
+   pdsc_ensure_const_index(p);
    return p->const_index_of[patch_id];
 }
 
 static inline bool pdsc_const_patch_id_is_64bit(const pdsc_program *p,
                                                 uint8_t patch_id)
 {
-   uint8_t index = pdsc_get_const_index(p, patch_id);
+   assert(patch_id < PDSC_MAX_CONSTS);
+   pdsc_ensure_const_index(p);
+   return BITSET_TEST(p->const_64_of, patch_id);
+}
 
-   if (index & 1)
-      return false;
-
-   if ((index + 1) >= util_dynarray_num_elements(&p->const_patch_ids, uint8_t))
-      return false;
-
-   return *util_dynarray_element(&p->const_patch_ids, uint8_t, index + 1) ==
-          PDSC_CONST_PATCH_ID_64BIT;
+static inline void pdsc_write_const(const pdsc_program *p,
+                                    uint32_t *const_buffer,
+                                    uint8_t patch_id,
+                                    uint64_t value)
+{
+   assert(p->const_index_valid);
+   uint8_t const_index = p->const_index_of[patch_id];
+   assert(const_index != PDSC_CONST_INDEX_NOT_FOUND);
+   const_buffer[const_index] = value & UINT32_MAX;
+   if (BITSET_TEST(p->const_64_of, patch_id))
+      const_buffer[const_index + 1] = value >> 32;
 }
 
 static inline void

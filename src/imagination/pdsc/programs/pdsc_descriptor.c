@@ -83,16 +83,27 @@ void pdsc_patch_descriptor(pdsc_program *p,
                            struct pdsc_descriptor_arguments *args,
                            uint32_t *const_buffer)
 {
-   pdsc_patch patches[2 * PDSC_DESCRIPTOR_PROGRAM_MAX_BUFFERS + 1] = {};
+   pdsc_patch patches[2 * PDSC_DESCRIPTOR_PROGRAM_MAX_BUFFERS + 1];
    unsigned patch = 0;
+   bool direct = const_buffer && !PDSC_DEBUG(PRINT);
+   if (direct)
+      pdsc_ensure_const_index(p);
+
+#define PDSC_DESC_PATCH(id, v)                                  \
+   do {                                                         \
+      if (direct)                                               \
+         pdsc_write_const(p, const_buffer, (id), (v));          \
+      else                                                      \
+         patches[patch++] = (pdsc_patch){ .patch_id = (id),     \
+                                          .value = (v) };       \
+   } while (0)
+
    for (unsigned i = 0; i < PDSC_DESCRIPTOR_PROGRAM_MAX_BUFFERS; i++) {
       struct pdsc_doutd_src0 src0 = {
          .sbase = args->buffer[i].addr,
       };
-      patches[patch++] = (pdsc_patch){
-         .patch_id = PVR_DESCRIPTOR_PATCH_ID_BUFFER_SRC0(i),
-         .value = pdsc_doutd_src0_pack(p, &src0),
-      };
+      PDSC_DESC_PATCH(PVR_DESCRIPTOR_PATCH_ID_BUFFER_SRC0(i),
+                      pdsc_doutd_src0_pack(p, &src0));
 
       struct pdsc_doutd_src1 src1 = {
          .ao = args->buffer[i].start,
@@ -102,10 +113,8 @@ void pdsc_patch_descriptor(pdsc_program *p,
          .bsize = args->buffer[i].count,
       };
 
-      patches[patch++] = (pdsc_patch){
-         .patch_id = PVR_DESCRIPTOR_PATCH_ID_BUFFER_SRC1(i),
-         .value = pdsc_doutd_src1_pack(p, &src1),
-      };
+      PDSC_DESC_PATCH(PVR_DESCRIPTOR_PATCH_ID_BUFFER_SRC1(i),
+                      pdsc_doutd_src1_pack(p, &src1));
 
       if (!args->buffer[i].addr)
          break;
@@ -118,13 +127,13 @@ void pdsc_patch_descriptor(pdsc_program *p,
       .exe_off = args->sec_shader_addr,
    };
 
-   patches[patch++] = (pdsc_patch){
-      .patch_id = PVR_DESCRIPTOR_PATCH_ID_SEC_DOUTU,
-      .value = !args->sec_shader_addr
-                  ? 0
-                  : pdsc_doutu_src0_pack(p, &sec_doutu),
-   };
+   PDSC_DESC_PATCH(PVR_DESCRIPTOR_PATCH_ID_SEC_DOUTU,
+                   !args->sec_shader_addr
+                      ? 0
+                      : pdsc_doutu_src0_pack(p, &sec_doutu));
+#undef PDSC_DESC_PATCH
 
-   pdsc_patch_program(p, patch, patches, const_buffer);
+   if (!direct)
+      pdsc_patch_program(p, patch, patches, const_buffer);
 }
 
