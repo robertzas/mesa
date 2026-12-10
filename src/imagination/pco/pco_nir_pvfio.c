@@ -345,7 +345,8 @@ static bool lower_pfo_store(nir_builder *b,
    nir_alu_type src_type = nir_intrinsic_src_type(intr);
    unsigned rt = location - FRAG_RESULT_DATA0;
    nir_def *output;
-   if (rt < ARRAY_SIZE(state->fs->jt_f16sop) && state->fs->jt_f16sop[rt]) {
+   if (rt < ARRAY_SIZE(state->fs->jt_f16sop) && state->fs->jt_f16sop[rt] &&
+       !(debug_parse_num_option(os_get_option_cached("PCO_JT_ABL"), 0) & 8)) {
       struct nir_io_semantics dst_sem = io_semantics;
       dst_sem.fb_fetch_output = true;
 

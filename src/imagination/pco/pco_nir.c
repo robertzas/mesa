@@ -1416,9 +1416,49 @@ void pco_jt_promote_ubos(nir_shader *nir, pco_data *data)
    }
 }
 
+static bool jt_abl_instr(nir_builder *b, nir_instr *instr, void *data)
+{
+   unsigned abl = *(unsigned *)data;
+   if ((abl & 1) && instr->type == nir_instr_type_intrinsic) {
+      nir_intrinsic_instr *intr = nir_instr_as_intrinsic(instr);
+      if (intr->intrinsic != nir_intrinsic_ddx &&
+          intr->intrinsic != nir_intrinsic_ddy &&
+          intr->intrinsic != nir_intrinsic_ddx_fine &&
+          intr->intrinsic != nir_intrinsic_ddy_fine &&
+          intr->intrinsic != nir_intrinsic_ddx_coarse &&
+          intr->intrinsic != nir_intrinsic_ddy_coarse)
+         return false;
+      b->cursor = nir_after_instr(instr);
+      nir_def *v = nir_fmul_imm(b, intr->src[0].ssa, 0.001);
+      nir_def_rewrite_uses_after(&intr->def, v);
+      return true;
+   }
+   if ((abl & 2) && instr->type == nir_instr_type_alu) {
+      nir_alu_instr *alu = nir_instr_as_alu(instr);
+      if (alu->op != nir_op_frcp)
+         return false;
+      nir_instr *pi = nir_def_instr(alu->src[0].src.ssa);
+      nir_alu_instr *rsq = pi->type == nir_instr_type_alu ? nir_instr_as_alu(pi) : NULL;
+      if (!rsq || rsq->op != nir_op_frsq)
+         return false;
+      b->cursor = nir_before_instr(instr);
+      nir_def *x = nir_ssa_for_alu_src(b, rsq, 0);
+      nir_def *r = nir_fmul(b, x, nir_ssa_for_alu_src(b, alu, 0));
+      nir_def_replace(&alu->def, r);
+      return true;
+   }
+   return false;
+}
+
 void pco_postprocess_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
 {
    bool internal = nir->info.internal;
+
+   unsigned jt_abl =
+      debug_parse_num_option(os_get_option_cached("PCO_JT_ABL"), 0);
+   if (jt_abl && nir->info.stage == MESA_SHADER_FRAGMENT)
+      NIR_PASS(_, nir, nir_shader_instructions_pass, jt_abl_instr,
+               nir_metadata_control_flow, &jt_abl);
 
    nir_move_options move_options = nir_move_const_undef | nir_move_copies |
                                    nir_move_comparisons | nir_move_alu;
