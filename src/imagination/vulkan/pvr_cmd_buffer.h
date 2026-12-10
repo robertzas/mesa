@@ -559,6 +559,14 @@ struct pvr_cmd_buffer_state {
 
    uint32_t pds_fragment_descriptor_data_offset;
    uint32_t pds_compute_descriptor_data_offset;
+
+   struct {
+      const struct pvr_graphics_pipeline *pipeline;
+      uint32_t key;
+      struct pvr_pds_upload frag;
+      struct pvr_pds_upload coeff;
+   } jt_fs_uploads[8];
+   uint32_t jt_fs_upload_next;
 };
 
 /* Do not change this. This is the format used for the depth_bias_array

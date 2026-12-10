@@ -7695,6 +7695,7 @@ void PVR_PER_ARCH(set_xfb_main_program_ppp_state)(
 }
 
 DEBUG_GET_ONCE_BOOL_OPTION(jt_pixel_rate, "PVR_JT_PIXEL_RATE", true)
+DEBUG_GET_ONCE_BOOL_OPTION(jt_fs_upload_cache, "PVR_JT_FS_UPLOAD_CACHE", true)
 
 static VkResult
 setup_pds_fragment_program(struct pvr_cmd_buffer *const cmd_buffer,
@@ -7817,13 +7818,51 @@ pvr_setup_fragment_state_pointers(struct pvr_cmd_buffer *const cmd_buffer,
    struct pvr_pds_upload pds_coeff_program;
    VkResult result;
 
-   result = setup_pds_fragment_program(cmd_buffer, &pds_fragment_program);
-   if (result != VK_SUCCESS)
-      return result;
+   const struct vk_dynamic_graphics_state *const dyn =
+      &cmd_buffer->vk.dynamic_graphics_state;
+   const uint32_t key =
+      (uint32_t)(dyn->ms.rasterization_samples > VK_SAMPLE_COUNT_1_BIT) |
+      (uint32_t)(dyn->rs.provoking_vertex ==
+                 VK_PROVOKING_VERTEX_MODE_LAST_VERTEX_EXT)
+         << 1 |
+      (uint32_t)(dyn->ia.primitive_topology ==
+                 VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN)
+         << 2 |
+      (uint32_t)dyn->rs.depth_bias.enable << 3;
+   const bool use_cache = debug_get_option_jt_fs_upload_cache();
+   int hit = -1;
 
-   result = setup_pds_coeff_program(cmd_buffer, &pds_coeff_program);
-   if (result != VK_SUCCESS)
-      return result;
+   if (use_cache) {
+      for (unsigned i = 0; i < ARRAY_SIZE(state->jt_fs_uploads); i++) {
+         if (state->jt_fs_uploads[i].pipeline == state->gfx_pipeline &&
+             state->jt_fs_uploads[i].key == key) {
+            hit = i;
+            break;
+         }
+      }
+   }
+
+   if (hit >= 0) {
+      pds_fragment_program = state->jt_fs_uploads[hit].frag;
+      pds_coeff_program = state->jt_fs_uploads[hit].coeff;
+   } else {
+      result = setup_pds_fragment_program(cmd_buffer, &pds_fragment_program);
+      if (result != VK_SUCCESS)
+         return result;
+
+      result = setup_pds_coeff_program(cmd_buffer, &pds_coeff_program);
+      if (result != VK_SUCCESS)
+         return result;
+
+      if (use_cache) {
+         const unsigned slot = state->jt_fs_upload_next++ %
+                               ARRAY_SIZE(state->jt_fs_uploads);
+         state->jt_fs_uploads[slot].pipeline = state->gfx_pipeline;
+         state->jt_fs_uploads[slot].key = key;
+         state->jt_fs_uploads[slot].frag = pds_fragment_program;
+         state->jt_fs_uploads[slot].coeff = pds_coeff_program;
+      }
+   }
 
    const struct pvr_physical_device *pdevice = cmd_buffer->device->pdevice;
    struct ROGUE_TA_STATE_HEADER *const header = &state->emit_header;
