@@ -388,6 +388,8 @@ static bool lower_pfo_store(nir_builder *b,
                                      nir_channel(b, input, 3),
                                      dst,
                                      .flags = state->fs->jt_f16sop[rt] - 1);
+      if (debug_parse_num_option(os_get_option_cached("PCO_JT_ABL"), 0) & 16)
+         output = dst;
       b->shader->info.fs.uses_sample_shading = true;
    } else {
       output = pack_to_format(b, input, src_type, format);
