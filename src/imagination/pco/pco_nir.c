@@ -1688,3 +1688,105 @@ bool pco_jt_opt_preamble(nir_shader *nir, pco_data *data)
 
    return true;
 }
+
+bool pco_jt_shared_lod(nir_shader *nir, pco_data *data)
+{
+   if (!debug_parse_bool_option(os_get_option_cached("PVR_JT_SHARED_LOD"),
+                                true) ||
+       nir->info.stage != MESA_SHADER_FRAGMENT || nir->info.internal)
+      return false;
+
+   nir_function_impl *entry = nir_shader_get_entrypoint(nir);
+   if (entry->preamble &&
+       (!data->fs.jt_preamble ||
+        data->common.preamble.start + data->common.preamble.count !=
+           data->common.shareds))
+      return false;
+
+   uint32_t vals[4];
+   unsigned num_vals = 0;
+   nir_alu_src *srcs[16];
+   unsigned slots[16];
+   unsigned num_srcs = 0;
+
+   nir_foreach_block (block, entry) {
+      nir_foreach_instr (instr, block) {
+         if (instr->type != nir_instr_type_intrinsic)
+            continue;
+
+         nir_intrinsic_instr *intr = nir_instr_as_intrinsic(instr);
+         if (intr->intrinsic != nir_intrinsic_smp_pco)
+            continue;
+
+         pco_smp_flags flags = { ._ = nir_intrinsic_smp_flags_pco(intr) };
+         unsigned comps = nir_intrinsic_range(intr);
+         nir_alu_instr *vec = nir_src_as_alu(intr->src[0]);
+         if (flags.lod_mode != PCO_LOD_MODE_BIAS || !flags.pplod ||
+             flags.tao || comps < 2 || !vec || !nir_op_is_vec(vec->op) ||
+             num_srcs == ARRAY_SIZE(srcs))
+            continue;
+
+         nir_alu_src *bias = &vec->src[comps - 1];
+         nir_scalar s = nir_scalar_resolved(bias->src.ssa, bias->swizzle[0]);
+         if (bias->src.ssa->bit_size != 32 || !nir_scalar_is_const(s))
+            continue;
+
+         uint32_t v = nir_scalar_as_uint(s);
+         unsigned slot;
+         for (slot = 0; slot < num_vals; ++slot)
+            if (vals[slot] == v)
+               break;
+
+         if (slot == num_vals) {
+            if (num_vals == ARRAY_SIZE(vals))
+               continue;
+            vals[num_vals++] = v;
+         }
+
+         srcs[num_srcs] = bias;
+         slots[num_srcs++] = slot;
+      }
+   }
+
+   if (!num_srcs)
+      return false;
+
+   bool had_preamble = entry->preamble != NULL;
+   unsigned base = had_preamble ? data->common.preamble.count : 0;
+
+   nir_function_impl *pre = nir_shader_get_preamble(nir);
+   nir_builder b = nir_builder_at(nir_after_impl(pre));
+   for (unsigned i = 0; i < num_vals; ++i)
+      nir_store_preamble(&b, nir_imm_int(&b, vals[i]), .base = base + i);
+
+   b = nir_builder_at(nir_before_impl(entry));
+   nir_def *loads[ARRAY_SIZE(vals)];
+   for (unsigned i = 0; i < num_vals; ++i)
+      loads[i] = nir_load_preamble(&b, 1, 32, .base = base + i);
+
+   for (unsigned i = 0; i < num_srcs; ++i) {
+      nir_src_rewrite(&srcs[i]->src, loads[slots[i]]);
+      srcs[i]->swizzle[0] = 0;
+   }
+
+   nir_progress(true, pre, nir_metadata_none);
+   nir_progress(true, entry, nir_metadata_control_flow);
+
+   if (had_preamble) {
+      data->common.preamble.count += num_vals;
+   } else {
+      data->common.uses.preamble = true;
+      data->common.preamble = (pco_range){
+         .start = data->common.shareds,
+         .count = num_vals,
+      };
+      data->fs.jt_preamble = true;
+   }
+   data->common.shareds += num_vals;
+
+   if (debug_parse_bool_option(os_get_option_cached("PVR_JT_SHDBG"), false))
+      mesa_logi("jtslod %u vals %u srcs base %u new %u", num_vals, num_srcs,
+                data->common.preamble.start + base, !had_preamble);
+
+   return true;
+}

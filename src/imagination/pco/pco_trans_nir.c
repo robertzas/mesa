@@ -2381,10 +2381,28 @@ static pco_instr *lower_smp(trans_ctx *tctx,
 {
    pco_smp_flags smp_flags = { ._ = nir_intrinsic_smp_flags_pco(intr) };
    unsigned data_comps = nir_intrinsic_range(intr);
+   pco_ref shared_lod = pco_ref_null();
+   bool slod = false;
 
    nir_alu_instr *data_vec = nir_src_as_alu(intr->src[0]);
+   if (data_vec && nir_op_is_vec(data_vec->op) && data_comps > 1 &&
+       smp_flags.lod_mode == PCO_LOD_MODE_BIAS && smp_flags.pplod &&
+       !smp_flags.tao) {
+      nir_alu_src *bias = &data_vec->src[data_comps - 1];
+      nir_intrinsic_instr *ld = nir_src_as_intrinsic(bias->src);
+      if (ld && ld->intrinsic == nir_intrinsic_load_preamble) {
+         shared_lod =
+            pco_ref_hwreg(tctx->shader->data.common.preamble.start +
+                             nir_intrinsic_base(ld) + bias->swizzle[0],
+                          PCO_REG_CLASS_SHARED);
+         smp_flags.pplod = false;
+         slod = true;
+         --data_comps;
+      }
+   }
+
    if (data_vec && nir_op_is_vec(data_vec->op) &&
-       data_comps < nir_op_infos[data_vec->op].num_inputs) {
+       (slod || data_comps < nir_op_infos[data_vec->op].num_inputs)) {
       pco_ref comps[NIR_MAX_VEC_COMPONENTS];
       for (unsigned c = 0; c < data_comps; ++c)
          comps[c] = pco_ref_nir_alu_src_t(data_vec, c, tctx);
@@ -2490,8 +2508,6 @@ static pco_instr *lower_smp(trans_ctx *tctx,
                                             &smp_state_elem,
                                             &smp_state_stride);
    }
-
-   pco_ref shared_lod = pco_ref_null();
 
    bool is_dyn = is_dynidx_tex_state || is_dynidx_smp_state;
    assert(!is_dyn || (nir_tex_state->intrinsic != nir_intrinsic_load_preamble));
