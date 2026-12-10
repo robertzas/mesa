@@ -1088,6 +1088,33 @@ static pco_instr *trans_blend_srcover(trans_ctx *tctx,
                 pco_ref_null());
    }
 
+   bool jt_end =
+      mode != 2 &&
+      debug_parse_bool_option(os_get_option_cached("PCO_JT_F16SOP_END"), true);
+   if (jt_end) {
+      pco_ref rg = pco_ref_new_ssa(func, 32, 2);
+      pco_ref rg_comps[] = { t[0], t[1] };
+      pco_vec(&tctx->b, rg, 2, rg_comps);
+      pco_pck(&tctx->b,
+              t[3],
+              rg,
+              .rpt = 2,
+              .pck_fmt = PCO_PCK_FMT_U8888,
+              .scale = true);
+      static const uint8_t tpl_end[16] = { 0x99, 0x99, 0x0f, 0x06, 0x4a,
+                                           0xa8, 0xb9, 0x00, 0x00, 0x05,
+                                           0x99, 0x99, 0xa0 };
+      return jt_f16sop(tctx,
+                       tpl_end,
+                       dest,
+                       pco_ref_null(),
+                       t[3],
+                       t[2],
+                       t[1],
+                       pco_ref_null(),
+                       pco_ref_null());
+   }
+
    pco_pck(&tctx->b, t[3], t[0], .pck_fmt = PCO_PCK_FMT_U8888, .scale = true);
    jt_f16sop(tctx,
              mode == 2 ? tpl_ar[2] : tpl[4],
