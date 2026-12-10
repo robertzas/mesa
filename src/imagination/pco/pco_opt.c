@@ -871,6 +871,84 @@ static inline bool pco_opt_fold_fmul_pck(pco_shader *shader)
    return progress;
 }
 
+static bool jt_opt_vec_of_comps(pco_shader *shader)
+{
+   if (!debug_parse_bool_option(os_get_option_cached("PCO_JT_VEC_ALIAS"), true))
+      return false;
+
+   bool progress = false;
+
+   pco_foreach_func_in_shader (func, shader) {
+      pco_instr **writes =
+         rzalloc_array_size(NULL, sizeof(*writes), func->next_ssa);
+      pco_ref *repl = rzalloc_array_size(NULL, sizeof(*repl), func->next_ssa);
+      bool *has_repl = rzalloc_array_size(NULL, sizeof(*has_repl), func->next_ssa);
+      bool any = false;
+
+      pco_foreach_instr_in_func (instr, func) {
+         pco_foreach_instr_dest_ssa (pdest, instr) {
+            writes[pdest->val] = instr;
+         }
+
+         if (instr->op != PCO_OP_VEC || !pco_ref_is_ssa(instr->dest[0]))
+            continue;
+
+         pco_ref base = pco_ref_null();
+         bool ok = instr->num_srcs > 1;
+         for (unsigned s = 0; ok && s < instr->num_srcs; ++s) {
+            pco_ref src = instr->src[s];
+            if (!pco_ref_is_ssa(src) || pco_ref_has_mods_set(src) ||
+                pco_ref_get_chans(src) != 1) {
+               ok = false;
+               break;
+            }
+
+            pco_instr *comp = writes[src.val];
+            if (!comp || comp->op != PCO_OP_COMP ||
+                !pco_ref_is_ssa(comp->src[0]) ||
+                pco_ref_has_mods_set(comp->src[0]) ||
+                pco_ref_get_imm(comp->src[1]) != s) {
+               ok = false;
+               break;
+            }
+
+            if (s == 0)
+               base = comp->src[0];
+            else if (comp->src[0].val != base.val)
+               ok = false;
+         }
+
+         if (!ok || pco_ref_get_chans(base) != instr->num_srcs ||
+             pco_ref_get_chans(base) != pco_ref_get_chans(instr->dest[0]) ||
+             pco_ref_get_bits(base) != pco_ref_get_bits(instr->dest[0])) {
+            continue;
+         }
+
+         repl[instr->dest[0].val] = base;
+         has_repl[instr->dest[0].val] = true;
+         any = true;
+      }
+
+      if (any) {
+         pco_foreach_instr_in_func (instr, func) {
+            pco_foreach_instr_src_ssa (psrc, instr) {
+               if (!has_repl[psrc->val])
+                  continue;
+
+               psrc->val = repl[psrc->val].val;
+               progress = true;
+            }
+         }
+      }
+
+      ralloc_free(has_repl);
+      ralloc_free(repl);
+      ralloc_free(writes);
+   }
+
+   return progress;
+}
+
 bool pco_opt(pco_shader *shader)
 {
    bool progress = false;
@@ -882,6 +960,7 @@ bool pco_opt(pco_shader *shader)
    PCO_PASS(progress, shader, pco_opt_fold_fmul_pck);
    PCO_PASS(progress, shader, pco_opt_back_prop);
    PCO_PASS(progress, shader, pco_opt_fwd_prop);
+   PCO_PASS(progress, shader, jt_opt_vec_of_comps);
    /* TODO: Track whether there are any comp instructions referencing hw
     * registers resulting from the previous passes, and only run
     * pco_opt_prop_hw_comps if this is the case.
