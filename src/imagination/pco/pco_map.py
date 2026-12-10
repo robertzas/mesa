@@ -2340,6 +2340,32 @@ group_map(O_PCK_PROG,
    dests=[('w[0]', ('2_pck', DEST(0)), 'ft2')]
 )
 
+group_map(O_FMUL_PCK,
+   hdr=(I_IGRP_HDR_MAIN, [
+      ('oporg', 'p0_p2'),
+      ('olchk', OM_OLCHK),
+      ('w1p', False),
+      ('w0p', True),
+      ('cc', OM_EXEC_CND),
+      ('end', OM_END),
+      ('atom', OM_ATOM),
+      ('rpt', OM_RPT)
+   ]),
+   enc_ops=[
+      ('0', O_FMUL, ['ft0'], [SRC(0), SRC(1)]),
+      ('2_pck', O_PCK, [DEST(0)], ['is3'], [(OM_PCK_FMT, OM_PCK_FMT), (OM_ROUNDZERO, OM_ROUNDZERO), (OM_SCALE, OM_SCALE)])
+   ],
+   srcs=[
+      ('s[0]', ('0', SRC(0)), 's0'),
+      ('s[1]', ('0', SRC(1)), 's1')
+   ],
+   iss=[
+      ('is[3]', 'ft0'),
+      ('is[4]', 'ft2')
+   ],
+   dests=[('w[0]', ('2_pck', DEST(0)), 'ft2')]
+)
+
 group_map(O_UNPCK,
    hdr=(I_IGRP_HDR_MAIN, [
       ('oporg', 'p0'),

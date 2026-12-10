@@ -740,6 +740,137 @@ static inline bool pco_opt_fold_itr_sat(pco_shader *shader)
    return progress;
 }
 
+static inline bool fmul_pck_src(pco_instr **writes,
+                                unsigned *num_uses,
+                                pco_ref s,
+                                unsigned i,
+                                pco_ref *x,
+                                pco_ref *k)
+{
+   pco_instr *mul = pco_ref_is_ssa(s) ? writes[s.val] : NULL;
+   if (!mul || mul->op != PCO_OP_FMUL || num_uses[s.val] != 1 ||
+       pco_ref_has_mods_set(s) || pco_instr_get_sat(mul) ||
+       pco_ref_has_mods_set(mul->src[0]) ||
+       pco_ref_has_mods_set(mul->src[1]) ||
+       pco_ref_has_mods_set(mul->dest[0]) ||
+       pco_ref_get_chans(mul->dest[0]) != 1 ||
+       pco_instr_get_exec_cnd(mul) != PCO_EXEC_CND_E1_ZX) {
+      return false;
+   }
+
+   for (unsigned o = 0; o < 2; ++o) {
+      pco_ref a = mul->src[o];
+      pco_ref b = mul->src[!o];
+      pco_instr *comp = pco_ref_is_ssa(a) ? writes[a.val] : NULL;
+      if (!comp || comp->op != PCO_OP_COMP ||
+          !pco_ref_is_ssa(comp->src[0]) ||
+          pco_ref_has_mods_set(comp->src[0]) ||
+          pco_ref_get_imm(comp->src[1]) != i ||
+          pco_ref_get_chans(b) != 1 || pco_ref_get_bits(b) != 32) {
+         continue;
+      }
+
+      if (i && !pco_refs_are_equal(*x, comp->src[0], true))
+         continue;
+
+      if (!pco_ref_is_hwreg(b)) {
+         pco_instr *c = pco_ref_is_ssa(b) ? writes[b.val] : NULL;
+         pco_instr *m = c && c->op == PCO_OP_COMP && pco_ref_is_ssa(c->src[0])
+                           ? writes[c->src[0].val]
+                           : NULL;
+         if (!m || m->op != PCO_OP_MOV || !pco_ref_is_hwreg(m->src[0]) ||
+             pco_ref_has_mods_set(m->src[0]) ||
+             pco_ref_get_chans(m->src[0]) != pco_ref_get_chans(m->dest[0])) {
+            continue;
+         }
+
+         b = pco_ref_offset(pco_ref_chans(m->src[0], 1),
+                            pco_ref_get_imm(c->src[1]));
+      }
+
+      if (pco_ref_is_idx_reg(b))
+         continue;
+
+      if (!i) {
+         *x = comp->src[0];
+         *k = b;
+         return true;
+      }
+
+      if (pco_ref_get_reg_class(b) == pco_ref_get_reg_class(*k) &&
+          pco_ref_get_reg_index(b) == pco_ref_get_reg_index(*k) + i) {
+         return true;
+      }
+   }
+
+   return false;
+}
+
+static inline bool pco_opt_fold_fmul_pck(pco_shader *shader)
+{
+   if (!debug_parse_bool_option(os_get_option_cached("PCO_JT_FMULPCK"), true))
+      return false;
+
+   bool progress = false;
+
+   pco_foreach_func_in_shader (func, shader) {
+      void *mem_ctx = ralloc_context(NULL);
+      pco_instr **writes =
+         rzalloc_array_size(mem_ctx, sizeof(*writes), func->next_ssa);
+      unsigned *num_uses =
+         rzalloc_array_size(mem_ctx, sizeof(*num_uses), func->next_ssa);
+
+      pco_foreach_instr_in_func (instr, func) {
+         pco_foreach_instr_dest_ssa (pdest, instr) {
+            writes[pdest->val] = instr;
+         }
+
+         pco_foreach_instr_src_ssa (psrc, instr) {
+            ++num_uses[psrc->val];
+         }
+      }
+
+      pco_foreach_instr_in_func_safe (instr, func) {
+         if (instr->op != PCO_OP_PCK)
+            continue;
+
+         unsigned rpt = pco_instr_get_rpt(instr);
+         pco_ref v = instr->src[0];
+         if (rpt < 2 || !pco_ref_is_ssa(v) || pco_ref_has_mods_set(v) ||
+             num_uses[v.val] != 1 || pco_ref_get_chans(v) != rpt) {
+            continue;
+         }
+
+         pco_instr *vec = writes[v.val];
+         if (!vec || vec->op != PCO_OP_VEC || vec->num_srcs != rpt)
+            continue;
+
+         pco_ref x = pco_ref_null();
+         pco_ref k = pco_ref_null();
+         bool ok = true;
+         for (unsigned i = 0; i < rpt && ok; ++i)
+            ok = fmul_pck_src(writes, num_uses, vec->src[i], i, &x, &k);
+
+         if (!ok || pco_ref_get_chans(x) != rpt || pco_ref_get_bits(x) != 32)
+            continue;
+
+         k = pco_ref_chans(k, rpt);
+
+         pco_builder b =
+            pco_builder_create(func, pco_cursor_before_instr(instr));
+         pco_instr *fused = pco_fmul_pck(&b, instr->dest[0], k, x);
+         xfer_set_op_mods(fused, instr);
+         pco_instr_delete(instr);
+
+         progress = true;
+      }
+
+      ralloc_free(mem_ctx);
+   }
+
+   return progress;
+}
+
 bool pco_opt(pco_shader *shader)
 {
    bool progress = false;
@@ -748,6 +879,7 @@ bool pco_opt(pco_shader *shader)
    PCO_PASS(progress, shader, pco_opt_prep_mods, &ctx);
    PCO_PASS(progress, shader, pco_opt_fold_sat);
    PCO_PASS(progress, shader, pco_opt_fold_itr_sat);
+   PCO_PASS(progress, shader, pco_opt_fold_fmul_pck);
    PCO_PASS(progress, shader, pco_opt_back_prop);
    PCO_PASS(progress, shader, pco_opt_fwd_prop);
    /* TODO: Track whether there are any comp instructions referencing hw

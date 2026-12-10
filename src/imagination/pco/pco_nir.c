@@ -1790,3 +1790,203 @@ bool pco_jt_shared_lod(nir_shader *nir, pco_data *data)
 
    return true;
 }
+
+static bool jt_remat_ok(nir_def *def, unsigned depth)
+{
+   if (depth > 8 || def->bit_size != 32)
+      return false;
+
+   nir_instr *instr = nir_def_instr(def);
+   switch (instr->type) {
+   case nir_instr_type_load_const:
+      return true;
+
+   case nir_instr_type_alu: {
+      nir_alu_instr *alu = nir_instr_as_alu(instr);
+      for (unsigned i = 0; i < nir_op_infos[alu->op].num_inputs; ++i)
+         if (!jt_remat_ok(alu->src[i].src.ssa, depth + 1))
+            return false;
+      return true;
+   }
+
+   case nir_instr_type_intrinsic: {
+      nir_intrinsic_instr *intr = nir_instr_as_intrinsic(instr);
+      if (intr->intrinsic != nir_intrinsic_load_push_constant &&
+          intr->intrinsic != nir_intrinsic_load_ubo)
+         return false;
+      for (unsigned i = 0; i < nir_intrinsic_infos[intr->intrinsic].num_srcs;
+           ++i)
+         if (!jt_remat_ok(intr->src[i].ssa, depth + 1))
+            return false;
+      return true;
+   }
+
+   default:
+      return false;
+   }
+}
+
+static nir_def *jt_remat(nir_builder *b, nir_def *def, struct hash_table *ht)
+{
+   struct hash_entry *he = _mesa_hash_table_search(ht, def);
+   if (he)
+      return he->data;
+
+   nir_instr *clone = nir_instr_clone(b->shader, nir_def_instr(def));
+   if (clone->type == nir_instr_type_alu) {
+      nir_alu_instr *alu = nir_instr_as_alu(clone);
+      for (unsigned i = 0; i < nir_op_infos[alu->op].num_inputs; ++i)
+         alu->src[i].src.ssa = jt_remat(b, alu->src[i].src.ssa, ht);
+   } else if (clone->type == nir_instr_type_intrinsic) {
+      nir_intrinsic_instr *intr = nir_instr_as_intrinsic(clone);
+      for (unsigned i = 0; i < nir_intrinsic_infos[intr->intrinsic].num_srcs;
+           ++i)
+         intr->src[i].ssa = jt_remat(b, intr->src[i].ssa, ht);
+   }
+
+   nir_builder_instr_insert(b, clone);
+   nir_def *res = nir_instr_def(clone);
+   _mesa_hash_table_insert(ht, def, res);
+   return res;
+}
+
+static bool jt_scale_match(nir_intrinsic_instr *pck,
+                           nir_alu_instr **muls,
+                           unsigned *k_src,
+                           nir_scalar *k)
+{
+   nir_alu_instr *vec = nir_src_as_alu(pck->src[0]);
+   if (!vec || !nir_op_is_vec(vec->op) ||
+       !list_is_singular(&vec->def.uses))
+      return false;
+
+   unsigned n = nir_op_infos[vec->op].num_inputs;
+   if (n < 2 || n > 4)
+      return false;
+
+   nir_def *x = NULL;
+   for (unsigned i = 0; i < n; ++i) {
+      nir_alu_instr *mul = nir_src_as_alu(vec->src[i].src);
+      if (!mul || mul->op != nir_op_fmul || mul->def.num_components != 1 ||
+          mul->def.bit_size != 32 || !list_is_singular(&mul->def.uses))
+         return false;
+
+      bool found = false;
+      for (unsigned o = 0; o < 2 && !found; ++o) {
+         nir_scalar s = nir_get_scalar(mul->src[o].src.ssa,
+                                       mul->src[o].swizzle[0]);
+         nir_scalar t = nir_get_scalar(mul->src[!o].src.ssa,
+                                       mul->src[!o].swizzle[0]);
+         if (t.comp != i || t.def->num_components != n ||
+             t.def->bit_size != 32 || (x && t.def != x))
+            continue;
+
+         if (!i) {
+            if (!jt_remat_ok(s.def, 0))
+               continue;
+            *k = s;
+            x = t.def;
+         } else if (s.def != k->def || s.comp != k->comp) {
+            continue;
+         }
+
+         muls[i] = mul;
+         k_src[i] = o;
+         found = true;
+      }
+
+      if (!found)
+         return false;
+   }
+
+   return true;
+}
+
+bool pco_jt_shared_scale(nir_shader *nir, pco_data *data)
+{
+   if (!debug_parse_bool_option(os_get_option_cached("PVR_JT_SHARED_SCALE"),
+                                true) ||
+       nir->info.stage != MESA_SHADER_FRAGMENT || nir->info.internal)
+      return false;
+
+   nir_function_impl *entry = nir_shader_get_entrypoint(nir);
+   if (entry->preamble &&
+       (!data->fs.jt_preamble ||
+        data->common.preamble.start + data->common.preamble.count !=
+           data->common.shareds))
+      return false;
+
+   bool had_preamble = entry->preamble != NULL;
+   unsigned base = had_preamble ? data->common.preamble.count : 0;
+   unsigned used = 0;
+   struct hash_table *ht = NULL;
+   nir_builder pb;
+
+   nir_foreach_block_safe (block, entry) {
+      nir_foreach_instr_safe (instr, block) {
+         if (instr->type != nir_instr_type_intrinsic)
+            continue;
+
+         nir_intrinsic_instr *intr = nir_instr_as_intrinsic(instr);
+         if (intr->intrinsic != nir_intrinsic_pack_pco)
+            continue;
+
+         nir_alu_instr *muls[4];
+         unsigned k_src[4];
+         nir_scalar k;
+         if (!jt_scale_match(intr, muls, k_src, &k))
+            continue;
+
+         unsigned n = intr->src[0].ssa->num_components;
+         if (used + n > 8)
+            continue;
+
+         if (!ht) {
+            ht = _mesa_pointer_hash_table_create(NULL);
+            nir_function_impl *pre = nir_shader_get_preamble(nir);
+            pb = nir_builder_at(nir_after_impl(pre));
+         }
+
+         nir_def *kk = nir_channel(&pb, jt_remat(&pb, k.def, ht), k.comp);
+         nir_store_preamble(&pb, nir_replicate(&pb, kk, n),
+                            .base = base + used);
+
+         nir_builder b = nir_builder_at(nir_before_impl(entry));
+         nir_def *ld = nir_load_preamble(&b, n, 32, .base = base + used);
+         for (unsigned i = 0; i < n; ++i) {
+            nir_alu_src *src = &muls[i]->src[k_src[i]];
+            nir_src_rewrite(&src->src, ld);
+            src->swizzle[0] = i;
+         }
+
+         used += n;
+      }
+   }
+
+   if (!used)
+      return false;
+
+   _mesa_hash_table_destroy(ht, NULL);
+
+   nir_progress(true, nir_shader_get_preamble(nir), nir_metadata_none);
+   nir_progress(true, entry, nir_metadata_control_flow);
+   NIR_PASS(_, nir, nir_opt_dce);
+
+   if (had_preamble) {
+      data->common.preamble.count += used;
+   } else {
+      data->common.uses.preamble = true;
+      data->common.preamble = (pco_range){
+         .start = data->common.shareds,
+         .count = used,
+      };
+      data->fs.jt_preamble = true;
+   }
+   data->common.shareds += used;
+
+   if (debug_parse_bool_option(os_get_option_cached("PVR_JT_SHDBG"), false))
+      mesa_logi("jtscale %u base %u new %u", used,
+                data->common.preamble.start + base, !had_preamble);
+
+   return true;
+}

@@ -3225,6 +3225,7 @@ pvr_graphics_pipeline_compile(struct pvr_device *const device,
       if (stage == MESA_SHADER_FRAGMENT) {
          pco_jt_opt_preamble(nir_shaders[stage], &shader_data[stage]);
          pco_jt_shared_lod(nir_shaders[stage], &shader_data[stage]);
+         pco_jt_shared_scale(nir_shaders[stage], &shader_data[stage]);
       }
    }
 
