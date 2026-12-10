@@ -128,6 +128,15 @@ struct pvr_device {
    struct pvr_bo_cache bo_cache;
    struct pvr_eot_cache eot_cache;
 
+#define PVR_MEM_CACHE_SLOTS 16U
+   struct {
+      simple_mtx_t mtx;
+      uint64_t size;
+      uint64_t max_size;
+      uint32_t count;
+      struct pvr_winsys_bo *bos[PVR_MEM_CACHE_SLOTS];
+   } mem_cache;
+
    struct {
       simple_mtx_t mtx;
       uint32_t max;
@@ -221,7 +230,11 @@ struct pvr_device {
 struct pvr_device_memory {
    struct vk_device_memory vk;
    struct pvr_winsys_bo *bo;
+   bool cacheable;
 };
+
+void pvr_mem_cache_init(struct pvr_device *device);
+void pvr_mem_cache_finish(struct pvr_device *device);
 
 VK_DEFINE_NONDISP_HANDLE_CASTS(pvr_device_memory,
                                vk.base,

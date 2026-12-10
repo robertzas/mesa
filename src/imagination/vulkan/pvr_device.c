@@ -64,6 +64,7 @@
 #include "util/macros.h"
 #include "util/mesa-blake3.h"
 #include "util/os_misc.h"
+#include "util/u_debug.h"
 #include "util/u_math.h"
 #include "vk_device_memory.h"
 #include "vk_extensions.h"
@@ -192,6 +193,83 @@ void pvr_rstate_entry_remove(struct pvr_device *device,
    simple_mtx_unlock(&device->rs_mtx);
 }
 
+DEBUG_GET_ONCE_NUM_OPTION(jt_mem_cache_mb, "PVR_JT_MEM_CACHE_MB", 64)
+
+void pvr_mem_cache_init(struct pvr_device *device)
+{
+   simple_mtx_init(&device->mem_cache.mtx, mtx_plain);
+   device->mem_cache.size = 0;
+   device->mem_cache.count = 0;
+   device->mem_cache.max_size = (uint64_t)debug_get_option_jt_mem_cache_mb()
+                                << 20;
+}
+
+void pvr_mem_cache_finish(struct pvr_device *device)
+{
+   for (uint32_t i = 0; i < device->mem_cache.count; i++)
+      device->ws->ops->buffer_destroy(device->mem_cache.bos[i]);
+
+   device->mem_cache.count = 0;
+   device->mem_cache.size = 0;
+   simple_mtx_destroy(&device->mem_cache.mtx);
+}
+
+static struct pvr_winsys_bo *pvr_mem_cache_take(struct pvr_device *device,
+                                                uint64_t size)
+{
+   struct pvr_winsys_bo **bos = device->mem_cache.bos;
+   struct pvr_winsys_bo *bo = NULL;
+
+   if (!device->mem_cache.max_size)
+      return NULL;
+
+   simple_mtx_lock(&device->mem_cache.mtx);
+   for (uint32_t i = device->mem_cache.count; i-- > 0;) {
+      if (bos[i]->size != size)
+         continue;
+
+      bo = bos[i];
+      memmove(&bos[i],
+              &bos[i + 1],
+              (device->mem_cache.count - i - 1) * sizeof(bos[0]));
+      device->mem_cache.count--;
+      device->mem_cache.size -= bo->size;
+      break;
+   }
+   simple_mtx_unlock(&device->mem_cache.mtx);
+
+   return bo;
+}
+
+static bool pvr_mem_cache_put(struct pvr_device *device,
+                              struct pvr_winsys_bo *bo)
+{
+   struct pvr_winsys_bo *evict[PVR_MEM_CACHE_SLOTS];
+   struct pvr_winsys_bo **bos = device->mem_cache.bos;
+   uint32_t evict_count = 0;
+
+   if (bo->size > device->mem_cache.max_size)
+      return false;
+
+   simple_mtx_lock(&device->mem_cache.mtx);
+   while (device->mem_cache.count &&
+          (device->mem_cache.count == PVR_MEM_CACHE_SLOTS ||
+           device->mem_cache.size + bo->size > device->mem_cache.max_size)) {
+      evict[evict_count++] = bos[0];
+      device->mem_cache.size -= bos[0]->size;
+      device->mem_cache.count--;
+      memmove(&bos[0], &bos[1], device->mem_cache.count * sizeof(bos[0]));
+   }
+   bos[device->mem_cache.count++] = bo;
+   device->mem_cache.size += bo->size;
+   simple_mtx_unlock(&device->mem_cache.mtx);
+
+   for (uint32_t i = 0; i < evict_count; i++)
+      device->ws->ops->buffer_destroy(evict[i]);
+
+   return true;
+}
+
 VkResult pvr_AllocateMemory(VkDevice _device,
                             const VkMemoryAllocateInfo *pAllocateInfo,
                             const VkAllocationCallbacks *pAllocator,
@@ -222,6 +300,8 @@ VkResult pvr_AllocateMemory(VkDevice _device,
                                  sizeof(*mem));
    if (!mem)
       return vk_error(device, VK_ERROR_OUT_OF_HOST_MEMORY);
+
+   mem->cacheable = false;
 
    vk_foreach_struct_const (sType, ext, pAllocateInfo->pNext) {
       switch ((unsigned)sType) {
@@ -315,14 +395,26 @@ VkResult pvr_AllocateMemory(VkDevice _device,
        * types as an array that's indexed by pAllocateInfo->memoryTypeIndex so
        * that they can be looked up.
        */
-      result = device->ws->ops->buffer_create(device->ws,
-                                              pAllocateInfo->allocationSize,
-                                              alignment,
-                                              type,
-                                              PVR_WINSYS_BO_FLAG_CPU_ACCESS,
-                                              &mem->bo);
-      if (result != VK_SUCCESS)
-         goto err_vk_device_memory_destroy;
+      mem->cacheable = type == PVR_WINSYS_BO_TYPE_GPU &&
+                       !mem->vk.export_handle_types;
+      mem->bo = NULL;
+      if (mem->cacheable) {
+         mem->bo = pvr_mem_cache_take(
+            device,
+            ALIGN_POT(ALIGN_POT(pAllocateInfo->allocationSize, alignment),
+                      device->ws->page_size));
+      }
+
+      if (!mem->bo) {
+         result = device->ws->ops->buffer_create(device->ws,
+                                                 pAllocateInfo->allocationSize,
+                                                 alignment,
+                                                 type,
+                                                 PVR_WINSYS_BO_FLAG_CPU_ACCESS,
+                                                 &mem->bo);
+         if (result != VK_SUCCESS)
+            goto err_vk_device_memory_destroy;
+      }
    }
 
    if (!vk_memory_budget_try_add(device->pdevice->heaps_budget,
@@ -430,7 +522,8 @@ void pvr_FreeMemory(VkDevice _device,
                         mem_type->heapIndex,
                         mem->bo->size);
 
-   device->ws->ops->buffer_destroy(mem->bo);
+   if (!mem->cacheable || !pvr_mem_cache_put(device, mem->bo))
+      device->ws->ops->buffer_destroy(mem->bo);
 
    vk_device_memory_destroy(&device->vk, pAllocator, &mem->vk);
 }
