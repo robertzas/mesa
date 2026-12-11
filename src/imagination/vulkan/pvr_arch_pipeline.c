@@ -823,7 +823,7 @@ static void pvr_fragment_state_save(struct pvr_graphics_pipeline *gfx_pipeline,
    else
       fragment_state->pass_type = ROGUE_TA_PASSTYPE_OPAQUE;
 
-   const char *jt_pass = getenv("PVR_JT_PASS");
+   const char *jt_pass = os_get_option_cached("PVR_JT_PASS");
    if (jt_pass && !strcmp(jt_pass, "opaque"))
       fragment_state->pass_type = ROGUE_TA_PASSTYPE_OPAQUE;
    else if (jt_pass && !strcmp(jt_pass, "translucent"))
