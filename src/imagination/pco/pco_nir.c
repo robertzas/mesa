@@ -1470,6 +1470,7 @@ void pco_postprocess_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
       progress = false;
 
       NIR_PASS(_, nir, nir_opt_algebraic_late);
+      NIR_PASS(_, nir, nir_opt_dce);
       NIR_PASS(_, nir, pco_nir_lower_algebraic_late);
       NIR_PASS(_, nir, nir_opt_constant_folding);
       NIR_PASS(_, nir, nir_lower_load_const_to_scalar);

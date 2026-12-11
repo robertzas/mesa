@@ -63,6 +63,15 @@ lower_algebraic.extend(lower_b2b)
 
 lower_algebraic_late.append((('~fadd', a, ('fneg', ('ffma(is_used_once)', b, c, d))), ('ffma', ('fneg', b), c, ('fadd', a, ('fneg', d)))))
 
+jt_sstep_cond = 'debug_parse_bool_option(os_get_option_cached("PCO_JT_SSTEP"), true)'
+jt_sstep_u = ('fadd', 1.0, ('fneg', a))
+lower_algebraic_late.extend([
+   (('~fmul', b, ('ffma(is_used_once)', ('fneg', a), ('fmul(is_used_once)', a, ('ffma(is_used_once)', -2.0, a, 3.0)), 1.0)),
+    ('fmul', ('fmul', jt_sstep_u, jt_sstep_u), ('fmul', b, ('ffma', a, 2.0, 1.0))), jt_sstep_cond),
+   (('~ffma', ('fneg', a), ('fmul(is_used_once)', a, ('ffma(is_used_once)', -2.0, a, 3.0)), 1.0),
+    ('fmul', ('fmul', jt_sstep_u, jt_sstep_u), ('ffma', a, 2.0, 1.0)), jt_sstep_cond),
+])
+
 lower_scmp = [
    # Float comparisons + bool conversions.
    (('b2f32', ('flt', a, b)), ('slt', a, 'b@32'), '!options->lower_scmp'),
