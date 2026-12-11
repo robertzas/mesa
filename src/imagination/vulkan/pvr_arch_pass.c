@@ -847,7 +847,8 @@ PVR_PER_ARCH(CreateRenderPass2)(VkDevice _device,
       }
 
       attachment->vk_format = desc->format;
-      attachment->sample_count = desc->samples;
+      attachment->sample_count =
+         device->jt_force_1x ? VK_SAMPLE_COUNT_1_BIT : desc->samples;
       attachment->index = i;
 
       /* On cores without gs_rta_support, PBE resolves might depend on writes

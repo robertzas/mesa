@@ -3557,6 +3557,13 @@ pvr_graphics_pipeline_init(struct pvr_device *device,
    if (result != VK_SUCCESS)
       goto err_pipeline_finish;
 
+   if (device->jt_force_1x && state.ms) {
+      struct vk_multisample_state *ms = (struct vk_multisample_state *)state.ms;
+
+      ms->rasterization_samples = VK_SAMPLE_COUNT_1_BIT;
+      ms->sample_shading_enable = false;
+   }
+
    vk_dynamic_graphics_state_init(dynamic_state);
 
    /* Load static state into base dynamic state holder. */

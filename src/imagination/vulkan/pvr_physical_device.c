@@ -654,6 +654,13 @@ static bool pvr_jt_impeller_vk(const struct pvr_instance *instance)
           !strcmp(engine, "Impeller");
 }
 
+DEBUG_GET_ONCE_BOOL_OPTION(jt_impeller_1x, "PVR_JT_IMPELLER_1X", true)
+
+bool pvr_jt_impeller_1x(const struct pvr_instance *instance)
+{
+   return pvr_jt_impeller_vk(instance) && debug_get_option_jt_impeller_1x();
+}
+
 static bool pvr_physical_device_get_properties(
    const struct pvr_physical_device *const pdevice,
    struct vk_properties *const properties)

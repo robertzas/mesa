@@ -286,7 +286,14 @@ VkResult pvr_CreateImage(VkDevice _device,
 {
    VK_FROM_HANDLE(pvr_device, device, _device);
    struct pvr_image *image;
+   VkImageCreateInfo jt_info;
    VkResult result;
+
+   if (device->jt_force_1x && pCreateInfo->samples > VK_SAMPLE_COUNT_1_BIT) {
+      jt_info = *pCreateInfo;
+      jt_info.samples = VK_SAMPLE_COUNT_1_BIT;
+      pCreateInfo = &jt_info;
+   }
 
    if (wsi_common_is_swapchain_image(pCreateInfo)) {
       return wsi_common_create_swapchain_image(&device->pdevice->wsi_device,

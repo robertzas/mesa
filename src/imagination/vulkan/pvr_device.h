@@ -56,6 +56,8 @@ struct pvr_device {
    struct pvr_instance *instance;
    struct pvr_physical_device *pdevice;
 
+   bool jt_force_1x;
+
    struct pvr_winsys *ws;
    struct pvr_winsys_heaps heaps;
 

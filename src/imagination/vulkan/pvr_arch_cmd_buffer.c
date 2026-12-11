@@ -1670,7 +1670,7 @@ pvr_setup_emit_state(const struct pvr_device_info *dev_info,
                              mrt_resource,
                              iview,
                              &render_pass_info->render_area,
-                             surface->need_resolve,
+                             surface->need_resolve && samples > 1U,
                              samples,
                              emit_state->pbe_cs_words[emit_state->emit_count],
                              emit_state->pbe_reg_words[emit_state->emit_count],
@@ -1698,6 +1698,8 @@ static VkResult pvr_render_targets_dataset_init(
    struct pvr_device *device,
    struct pvr_render_state *rstate,
    const struct pvr_renderpass_hwsetup_render *hw_render);
+
+DEBUG_GET_ONCE_BOOL_OPTION(jt_rplog, "PVR_JT_RPLOG", false)
 
 static VkResult pvr_sub_cmd_gfx_job_init(const struct pvr_device_info *dev_info,
                                          struct pvr_cmd_buffer *cmd_buffer,
@@ -2112,6 +2114,26 @@ static VkResult pvr_sub_cmd_gfx_job_init(const struct pvr_device_info *dev_info,
    /* TODO: Enable pixel merging when it's safe to do. */
    job->disable_pixel_merging = true;
 
+   if (debug_get_option_jt_rplog()) {
+      const struct pvr_renderpass_hwsetup_render *h = hw_render;
+      uint32_t ci = 0, eot = 0;
+      for (uint32_t i = 0; h && i < h->color_init_count && i < 8; i++)
+         ci |= (uint32_t)h->color_init[i].op << (4 * i);
+      for (uint32_t i = 0; h && i < h->eot_surface_count && i < 8; i++)
+         eot |= ((h->eot_surfaces[i].need_resolve ? 8u : 0u) |
+                 (uint32_t)h->eot_surfaces[i].resolve_type) << (4 * i);
+      mesa_logi("jtrp %ux%u s%u hs%u sp%u ci%u:%x eot%u:%x pbe%u d%d/%d s%d/%d ds%d%d ld%d%d st%d%d bst%d bld%d spm%d bg%d et%d",
+                rstate ? rstate->width : 0, rstate ? rstate->height : 0,
+                job->samples, h ? h->sample_count : 0, h ? h->subpass_count : 0,
+                h ? h->color_init_count : 0, ci, h ? h->eot_surface_count : 0, eot,
+                h ? h->pbe_emits : 0, h ? (int)h->depth_init : -1, h ? h->depth_store : 0,
+                h ? (int)h->stencil_init : -1, h ? h->stencil_store : 0,
+                job->has_depth_attachment, job->has_stencil_attachment,
+                job->ds.load.d, job->ds.load.s, job->ds.store.d, job->ds.store.s,
+                sub_cmd->barrier_store, sub_cmd->barrier_load,
+                job->requires_spm_scratch_buffer, job->enable_bg_tag,
+                job->process_empty_tiles);
+   }
    return VK_SUCCESS;
 }
 
