@@ -23,6 +23,188 @@ DEBUG_GET_ONCE_BOOL_OPTION(jt_pack_p1, "PCO_JT_PACK_P1", true)
 DEBUG_GET_ONCE_BOOL_OPTION(jt_groups, "PCO_JT_GROUPS", false)
 DEBUG_GET_ONCE_BOOL_OPTION(jt_pack_slide, "PCO_JT_PACK_SLIDE", true)
 
+DEBUG_GET_ONCE_BOOL_OPTION(jt_pair_hoist, "PCO_JT_PAIR_HOIST", true)
+
+static bool jt_refs_overlap(pco_ref a, pco_ref b)
+{
+    if (pco_ref_is_idx_reg(a) || pco_ref_is_idx_reg(b))
+       return true;
+
+    if (!pco_ref_is_reg(a) || !pco_ref_is_reg(b))
+       return false;
+
+    if (pco_ref_get_reg_class(a) != pco_ref_get_reg_class(b))
+       return false;
+
+    unsigned ai = pco_ref_get_reg_index(a);
+    unsigned bi = pco_ref_get_reg_index(b);
+    return ai < bi + pco_ref_get_chans(b) && bi < ai + pco_ref_get_chans(a);
+}
+
+static bool jt_p1_op(const pco_instr *instr)
+{
+    switch (instr->op) {
+    case PCO_OP_FADD:
+    case PCO_OP_FMUL:
+    case PCO_OP_FMAD:
+    case PCO_OP_MBYP:
+    case PCO_OP_FDSX:
+    case PCO_OP_FDSY:
+       return true;
+    default:
+       return false;
+    }
+}
+
+static bool jt_mid_op(const pco_instr *instr)
+{
+    switch (instr->op) {
+    case PCO_OP_FADD:
+    case PCO_OP_FMUL:
+    case PCO_OP_FMAD:
+    case PCO_OP_MBYP:
+    case PCO_OP_FDSX:
+    case PCO_OP_FDSY:
+    case PCO_OP_FRCP:
+    case PCO_OP_FRSQ:
+    case PCO_OP_MAX:
+    case PCO_OP_MIN:
+    case PCO_OP_CSEL:
+    case PCO_OP_FMAD2_SEL:
+    case PCO_OP_FMAD2_SELW:
+    case PCO_OP_FMAD_CSEL:
+       return true;
+    default:
+       return false;
+    }
+}
+
+static bool jt_plain(pco_instr *instr)
+{
+    if ((pco_instr_has_end(instr) && pco_instr_get_end(instr)) ||
+        (pco_instr_has_olchk(instr) && pco_instr_get_olchk(instr)) ||
+        (pco_instr_has_atom(instr) && pco_instr_get_atom(instr)) ||
+        (pco_instr_has_rpt(instr) && pco_instr_get_rpt(instr) > 1)) {
+       return false;
+    }
+
+    pco_foreach_instr_src (psrc, instr)
+       if (pco_ref_is_drc(*psrc))
+          return false;
+
+    pco_foreach_instr_dest (pdest, instr)
+       if (pco_ref_is_drc(*pdest))
+          return false;
+
+    return true;
+}
+
+static bool jt_can_pair(pco_instr *a, pco_instr *c)
+{
+    if (!jt_p1_op(a) || !jt_p1_op(c) || !jt_plain(a) || !jt_plain(c))
+       return false;
+
+    if (a->num_dests != 1 || c->num_dests != 1 ||
+        a->num_srcs > ROGUE_ALU_INPUT_GROUP_SIZE ||
+        c->num_srcs > ROGUE_ALU_INPUT_GROUP_SIZE ||
+        !pco_ref_is_temp(a->dest[0]) || !pco_ref_is_temp(c->dest[0]) ||
+        pco_instr_get_exec_cnd(a) != pco_instr_get_exec_cnd(c) ||
+        jt_refs_overlap(a->dest[0], c->dest[0])) {
+       return false;
+    }
+
+    for (unsigned s = 0; s < c->num_srcs; ++s) {
+       if (jt_refs_overlap(c->src[s], a->dest[0]) ||
+           !ref_src_map_valid(c->src[s], PCO_IO_S3 + s, NULL)) {
+          return false;
+       }
+    }
+
+    return true;
+}
+
+static bool jt_can_hoist_over(pco_instr *x, pco_instr *c)
+{
+    if (!jt_mid_op(x) || !jt_plain(x))
+       return false;
+
+    pco_foreach_instr_dest (pdest, x) {
+       if (jt_refs_overlap(*pdest, c->dest[0]))
+          return false;
+
+       for (unsigned s = 0; s < c->num_srcs; ++s)
+          if (jt_refs_overlap(*pdest, c->src[s]))
+             return false;
+    }
+
+    pco_foreach_instr_src (psrc, x)
+       if (jt_refs_overlap(*psrc, c->dest[0]))
+          return false;
+
+    return true;
+}
+
+static inline pco_instr *jt_next(pco_instr *instr)
+{
+    return pco_is_last_instr(instr) ? NULL
+                                    : list_entry(instr->link.next, pco_instr, link);
+}
+
+static void jt_hoist_pairs(pco_block *block)
+{
+    pco_instr *a = pco_first_instr(block);
+
+    while (a) {
+       pco_instr *next = jt_next(a);
+       if (!next)
+          break;
+
+       if (jt_can_pair(a, next)) {
+          a = jt_next(next);
+          continue;
+       }
+
+       pco_instr *found = NULL;
+       if (jt_p1_op(a) && jt_plain(a)) {
+          pco_instr *c = next;
+          for (unsigned n = 0; n < 8 && c; ++n) {
+             pco_instr *cn = jt_next(c);
+             if (!cn)
+                break;
+
+             if (!jt_can_hoist_over(c, cn) && jt_can_pair(a, cn))
+                break;
+
+             if (jt_can_pair(a, cn)) {
+                bool ok = true;
+                for (pco_instr *x = next; ok && x != cn; x = jt_next(x))
+                   ok = jt_can_hoist_over(x, cn);
+
+                if (ok) {
+                   found = cn;
+                   break;
+                }
+             }
+
+             if (!jt_mid_op(c) || !jt_plain(c))
+                break;
+
+             c = cn;
+          }
+       }
+
+       if (found) {
+          list_del(&found->link);
+          list_add(&found->link, &a->link);
+          a = jt_next(found);
+          continue;
+       }
+
+       a = next;
+    }
+}
+
+
 /**
  * \brief Calculates the decode-assist value for an instruction group.
  *
@@ -327,6 +509,9 @@ bool pco_group_instrs(pco_shader *shader)
         * calc_align_padding when having multiple functions?
         */
        pco_foreach_block_in_func (block, func) {
+          if (debug_get_option_jt_pair_hoist() && debug_get_option_jt_pack_p1())
+             jt_hoist_pairs(block);
+
           b = pco_builder_create(func, pco_cursor_before_block(block));
 
           pco_igrp *pending = NULL;
