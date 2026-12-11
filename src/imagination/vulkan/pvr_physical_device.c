@@ -644,6 +644,16 @@ bool pvr_jt_pbe_resolve(void)
    return debug_get_option_jt_pbe_resolve();
 }
 
+DEBUG_GET_ONCE_BOOL_OPTION(jt_impeller_vk, "PVR_JT_IMPELLER_VK", false)
+
+static bool pvr_jt_impeller_vk(const struct pvr_instance *instance)
+{
+   const char *engine = instance->vk.app_info.engine_name;
+
+   return debug_get_option_jt_impeller_vk() && engine &&
+          !strcmp(engine, "Impeller");
+}
+
 static bool pvr_physical_device_get_properties(
    const struct pvr_physical_device *const pdevice,
    struct vk_properties *const properties)
@@ -1094,6 +1104,12 @@ static bool pvr_physical_device_get_properties(
                sizeof(properties->deviceName),
                "%s",
                pdevice->instance->drirc.debug.force_vk_devicename);
+   } else if (pvr_jt_impeller_vk(pdevice->instance)) {
+      snprintf(properties->deviceName,
+               sizeof(properties->deviceName),
+               "PowerVR %s %s (Mesa CXT-class)",
+               dev_info->ident.series_name,
+               dev_info->ident.public_name);
    } else if (PVR_HAS_FEATURE(dev_info, gpu_multicore_support)) {
       snprintf(properties->deviceName,
                sizeof(properties->deviceName),
