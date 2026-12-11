@@ -973,6 +973,250 @@ bool pco_opt(pco_shader *shader)
    return progress;
 }
 
+static bool jt_sel_src_ok(pco_ref ref)
+{
+   if (ref.flr || ref.oneminus || ref.clamp || ref.elem)
+      return false;
+
+   if (pco_ref_is_ssa(ref))
+      return pco_ref_get_chans(ref) == 1 && pco_ref_get_bits(ref) == 32;
+
+   if (!pco_ref_is_hwreg(ref) || pco_ref_is_idx_reg(ref))
+      return false;
+
+   switch (pco_ref_get_reg_class(ref)) {
+   case PCO_REG_CLASS_CONST:
+   case PCO_REG_CLASS_SHARED:
+   case PCO_REG_CLASS_COEFF:
+      return true;
+   default:
+      return false;
+   }
+}
+
+static bool jt_sel_operand(pco_instr *p, pco_ref m, pco_ref *out)
+{
+   if (!p || m.abs || m.flr || m.oneminus || m.clamp || m.elem)
+      return false;
+
+   if (pco_instr_get_exec_cnd(p) != PCO_EXEC_CND_E1_ZX ||
+       pco_ref_has_mods_set(p->dest[0]) ||
+       pco_ref_get_chans(p->dest[0]) != 1 ||
+       pco_ref_get_bits(p->dest[0]) != 32 ||
+       (pco_instr_has_olchk(p) && pco_instr_get_olchk(p)) ||
+       (pco_instr_has_rpt(p) && pco_instr_get_rpt(p) > 1)) {
+      return false;
+   }
+
+   bool mul = false;
+   switch (p->op) {
+   case PCO_OP_FMAD:
+      if (pco_instr_get_sat(p) || pco_instr_get_lp(p))
+         return false;
+      out[0] = p->src[0];
+      out[1] = p->src[1];
+      out[2] = p->src[2];
+      break;
+
+   case PCO_OP_FMUL:
+      if (pco_instr_get_sat(p))
+         return false;
+      out[0] = p->src[0];
+      out[1] = p->src[1];
+      out[2] = pco_ref_neg(pco_zero);
+      mul = true;
+      break;
+
+   case PCO_OP_FADD:
+      if (pco_instr_get_sat(p))
+         return false;
+      out[0] = p->src[0];
+      out[1] = pco_fone;
+      out[2] = p->src[1];
+      break;
+
+   default:
+      return false;
+   }
+
+   for (unsigned i = 0; i < 3; ++i)
+      if (!jt_sel_src_ok(out[i]))
+         return false;
+
+   if (m.neg) {
+      out[0] = pco_ref_neg(out[0]);
+      if (!mul)
+         out[2] = pco_ref_neg(out[2]);
+   }
+
+   return true;
+}
+
+static bool jt_sel_place(pco_ref *s, enum pco_io base)
+{
+   for (unsigned t = 0; t < 2; ++t) {
+      if (ref_src_map_valid(s[0], base, NULL) &&
+          ref_src_map_valid(s[1], base + 1, NULL) &&
+          ref_src_map_valid(s[2], base + 2, NULL)) {
+         return true;
+      }
+
+      pco_ref tmp = s[0];
+      s[0] = s[1];
+      s[1] = tmp;
+   }
+
+   return false;
+}
+
+bool jt_opt_fuse_sel(pco_shader *shader)
+{
+   if (!debug_parse_bool_option(os_get_option_cached("PCO_JT_FMAD_SEL"), true))
+      return false;
+
+   bool progress = false;
+
+   pco_foreach_func_in_shader (func, shader) {
+      void *mem_ctx = ralloc_context(NULL);
+      pco_instr **writes =
+         rzalloc_array_size(mem_ctx, sizeof(*writes), func->next_ssa);
+      unsigned *num_uses =
+         rzalloc_array_size(mem_ctx, sizeof(*num_uses), func->next_ssa);
+      unsigned *first_use =
+         rzalloc_array_size(mem_ctx, sizeof(*first_use), func->next_ssa);
+
+      unsigned pos = 0;
+      pco_foreach_instr_in_func (instr, func) {
+         ++pos;
+         pco_foreach_instr_dest_ssa (pdest, instr) {
+            writes[pdest->val] = instr;
+         }
+
+         pco_foreach_instr_src_ssa (psrc, instr) {
+            if (!num_uses[psrc->val]++)
+               first_use[psrc->val] = pos;
+         }
+      }
+
+      pos = 0;
+      pco_foreach_instr_in_func_safe (instr, func) {
+         ++pos;
+         if (instr->op == PCO_OP_CSEL) {
+            pco_ref c = instr->src[0];
+            pco_ref t = instr->src[1];
+            pco_ref f = instr->src[2];
+            pco_instr *p = pco_ref_is_ssa(t) ? writes[t.val] : NULL;
+            pco_ref o[3];
+            if (!p || p->parent_block != instr->parent_block ||
+                num_uses[t.val] != 1 ||
+                pco_instr_get_exec_cnd(instr) != PCO_EXEC_CND_E1_ZX ||
+                pco_instr_get_rpt(instr) > 1 ||
+                pco_ref_get_chans(instr->dest[0]) != 1 ||
+                pco_ref_has_mods_set(c) || !jt_sel_src_ok(c) ||
+                !ref_src_map_valid(c, PCO_IO_S4, NULL) ||
+                f.flr || f.oneminus || f.clamp || f.elem ||
+                !jt_sel_src_ok(pco_ref_reset_mods(f)) ||
+                !ref_src_map_valid(f, PCO_IO_S3, NULL) ||
+                !jt_sel_operand(p, t, o) || !jt_sel_place(o, PCO_IO_S0)) {
+               continue;
+            }
+
+            pco_builder b =
+               pco_builder_create(func, pco_cursor_before_instr(instr));
+            pco_instr *fused =
+               pco_fmad_csel(&b, instr->dest[0], c, o[0], o[1], o[2], f);
+            xfer_set_op_mods(fused, instr);
+            pco_instr_delete(p);
+            pco_instr_delete(instr);
+            progress = true;
+            continue;
+         }
+
+         if (instr->op != PCO_OP_MAX && instr->op != PCO_OP_MIN)
+            continue;
+
+         if (pco_instr_get_tst_type_main(instr) != PCO_TST_TYPE_MAIN_F32 ||
+             pco_instr_get_exec_cnd(instr) != PCO_EXEC_CND_E1_ZX ||
+             pco_instr_get_rpt(instr) > 1 ||
+             pco_ref_get_chans(instr->dest[0]) != 1 ||
+             !jt_sel_src_ok(pco_ref_reset_mods(instr->src[0])) ||
+             !jt_sel_src_ok(pco_ref_reset_mods(instr->src[1]))) {
+            continue;
+         }
+
+         pco_ref s[6];
+         pco_instr *prod[2] = { NULL, NULL };
+         bool keep1 = false;
+
+         for (unsigned i = 0; i < 2; ++i) {
+            pco_ref m = instr->src[i];
+            pco_instr *p = pco_ref_is_ssa(m) ? writes[m.val] : NULL;
+            pco_ref *o = &s[3 * i];
+
+            bool ok = p && p->parent_block == instr->parent_block &&
+                      jt_sel_operand(p, m, o) && jt_sel_place(o, PCO_IO_S0 + 3 * i);
+
+            if (ok && num_uses[m.val] != 1) {
+               ok = i == 1 && first_use[m.val] == pos &&
+                    !(pco_ref_is_ssa(instr->src[0]) &&
+                      instr->src[0].val == m.val);
+               keep1 = ok;
+            }
+
+            if (ok) {
+               prod[i] = p;
+               continue;
+            }
+
+            if (m.flr || m.oneminus || m.clamp || m.elem)
+               break;
+
+            o[0] = m;
+            o[1] = pco_fone;
+            o[2] = pco_ref_neg(pco_zero);
+            if (!ref_src_map_valid(o[0], PCO_IO_S0 + 3 * i, NULL))
+               break;
+         }
+
+         if (!prod[0] && !prod[1])
+            continue;
+
+         if (!prod[0] && pco_ref_is_null(s[0]))
+            continue;
+
+         pco_builder b =
+            pco_builder_create(func, pco_cursor_before_instr(instr));
+         enum pco_tst_op_main op = instr->op == PCO_OP_MAX
+                                      ? PCO_TST_OP_MAIN_GREATER
+                                      : PCO_TST_OP_MAIN_LESS;
+         pco_instr *fused;
+         if (keep1) {
+            fused = pco_fmad2_selw(&b, instr->dest[0], prod[1]->dest[0],
+                                   s[0], s[1], s[2], s[3], s[4], s[5]);
+            writes[prod[1]->dest[0].val] = fused;
+         } else {
+            fused = pco_fmad2_sel(&b, instr->dest[0],
+                                  s[0], s[1], s[2], s[3], s[4], s[5]);
+         }
+
+         xfer_set_op_mods(fused, instr);
+         pco_instr_set_tst_op_main(fused, op);
+
+         for (unsigned i = 0; i < 2; ++i)
+            if (prod[i])
+               pco_instr_delete(prod[i]);
+
+         pco_instr_delete(instr);
+         progress = true;
+      }
+
+      ralloc_free(mem_ctx);
+   }
+
+   return progress;
+}
+
+
 /**
  * \brief Checks whether an instruction has side-effects.
  *

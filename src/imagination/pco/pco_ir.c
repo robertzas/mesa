@@ -52,6 +52,7 @@ void pco_process_ir(pco_ctx *ctx, pco_shader *shader)
    /* TODO: schedule after RA instead as e.g. vecs may no longer be the first
     * time a drc result is used.
     */
+   PCO_PASS(_, shader, jt_opt_fuse_sel);
    PCO_PASS(_, shader, pco_schedule);
    PCO_PASS(_, shader, pco_pre_ra_legalize);
    PCO_PASS(_, shader, pco_ra);
