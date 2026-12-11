@@ -2117,12 +2117,16 @@ static VkResult pvr_sub_cmd_gfx_job_init(const struct pvr_device_info *dev_info,
    if (debug_get_option_jt_rplog()) {
       const struct pvr_renderpass_hwsetup_render *h = hw_render;
       uint32_t ci = 0, eot = 0;
+      char hl[160] = "";
+      int hn = 0;
+      for (uint32_t i = 0; i < sub_cmd->jt_nhash && hn < (int)sizeof(hl) - 16; i++)
+         hn += snprintf(hl + hn, sizeof(hl) - hn, " %08x:%u", sub_cmd->jt_hash[i], sub_cmd->jt_cnt[i]);
       for (uint32_t i = 0; h && i < h->color_init_count && i < 8; i++)
          ci |= (uint32_t)h->color_init[i].op << (4 * i);
       for (uint32_t i = 0; h && i < h->eot_surface_count && i < 8; i++)
          eot |= ((h->eot_surfaces[i].need_resolve ? 8u : 0u) |
                  (uint32_t)h->eot_surfaces[i].resolve_type) << (4 * i);
-      mesa_logi("jtrp %ux%u s%u hs%u sp%u ci%u:%x eot%u:%x pbe%u d%d/%d s%d/%d ds%d%d ld%d%d st%d%d bst%d bld%d spm%d bg%d et%d",
+      mesa_logi("jtrp %ux%u s%u hs%u sp%u ci%u:%x eot%u:%x pbe%u d%d/%d s%d/%d ds%d%d ld%d%d st%d%d bst%d bld%d spm%d bg%d et%d h%s",
                 rstate ? rstate->width : 0, rstate ? rstate->height : 0,
                 job->samples, h ? h->sample_count : 0, h ? h->subpass_count : 0,
                 h ? h->color_init_count : 0, ci, h ? h->eot_surface_count : 0, eot,
@@ -2132,7 +2136,7 @@ static VkResult pvr_sub_cmd_gfx_job_init(const struct pvr_device_info *dev_info,
                 job->ds.load.d, job->ds.load.s, job->ds.store.d, job->ds.store.s,
                 sub_cmd->barrier_store, sub_cmd->barrier_load,
                 job->requires_spm_scratch_buffer, job->enable_bg_tag,
-                job->process_empty_tiles);
+                job->process_empty_tiles, hl);
    }
    return VK_SUCCESS;
 }
@@ -8913,6 +8917,20 @@ static VkResult pvr_validate_draw_state(struct pvr_cmd_buffer *cmd_buffer)
 
    sub_cmd = &state->current_sub_cmd->gfx;
    sub_cmd->empty_cmd = false;
+
+   if (debug_get_option_jt_rplog()) {
+      uint32_t i = 0;
+      while (i < sub_cmd->jt_nhash &&
+             sub_cmd->jt_hash[i] != gfx_pipeline->jt_fs_hash)
+         i++;
+      if (i < ARRAY_SIZE(sub_cmd->jt_hash)) {
+         if (i == sub_cmd->jt_nhash) {
+            sub_cmd->jt_hash[i] = gfx_pipeline->jt_fs_hash;
+            sub_cmd->jt_nhash++;
+         }
+         sub_cmd->jt_cnt[i]++;
+      }
+   }
 
    /* Determine pipeline depth/stencil usage. If a pipeline uses depth or
     * stencil testing, those attachments are using their loaded values, and

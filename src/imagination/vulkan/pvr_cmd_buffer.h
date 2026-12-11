@@ -171,6 +171,10 @@ struct pvr_sub_cmd_gfx {
     */
    bool barrier_load;
 
+   uint32_t jt_nhash;
+   uint32_t jt_hash[12];
+   uint32_t jt_cnt[12];
+
    const struct pvr_query_pool *query_pool;
    struct util_dynarray sec_query_indices;
 
