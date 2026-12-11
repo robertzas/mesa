@@ -7,6 +7,8 @@ import math
 
 a = 'a'
 b = 'b'
+c = 'c'
+d = 'd'
 
 lower_algebraic = []
 lower_algebraic_late = []
@@ -58,6 +60,8 @@ lower_b2b = [
 ]
 
 lower_algebraic.extend(lower_b2b)
+
+lower_algebraic_late.append((('~fadd', a, ('fneg', ('ffma(is_used_once)', b, c, d))), ('ffma', ('fneg', b), c, ('fadd', a, ('fneg', d)))))
 
 lower_scmp = [
    # Float comparisons + bool conversions.
