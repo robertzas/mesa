@@ -1343,6 +1343,8 @@ void pco_jt_promote_ubos(nir_shader *nir, pco_data *data)
    pco_common_data *common = &data->common;
    unsigned max_dwords =
       debug_parse_num_option(os_get_option_cached("PCO_JT_UBO_PROMOTE"), 64);
+   bool partial =
+      debug_parse_bool_option(os_get_option_cached("PCO_JT_UBO_PARTIAL"), true);
 
    if (!max_dwords || common->robust_buffer_access ||
        nir->info.stage == MESA_SHADER_COMPUTE)
@@ -1374,6 +1376,13 @@ void pco_jt_promote_ubos(nir_shader *nir, pco_data *data)
             if (!binding_data->jt_ubo_ok)
                continue;
 
+            if (partial && nir_src_is_const(intr->src[0]) &&
+                !nir_src_comp_as_uint(intr->src[0], 1) &&
+                intr->def.bit_size == 32 &&
+                (!nir_src_is_const(intr->src[1]) ||
+                 (nir_src_as_uint(intr->src[1]) & 3)))
+               continue;
+
             if (!nir_src_is_const(intr->src[0]) ||
                 nir_src_comp_as_uint(intr->src[0], 1) ||
                 !nir_src_is_const(intr->src[1]) || intr->def.bit_size != 32 ||
@@ -1385,6 +1394,8 @@ void pco_jt_promote_ubos(nir_shader *nir, pco_data *data)
 
             unsigned end = nir_src_as_uint(intr->src[1]) / 4 +
                            intr->def.num_components;
+            if (partial && end > max_dwords)
+               continue;
             binding_data->jt_ubo.count = MAX2(binding_data->jt_ubo.count, end);
          }
       }
