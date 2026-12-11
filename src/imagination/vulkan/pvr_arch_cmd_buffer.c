@@ -71,6 +71,7 @@
 #include "util/compiler.h"
 #include "util/list.h"
 #include "util/macros.h"
+#include <dlfcn.h>
 #include "util/log.h"
 #include "util/u_debug.h"
 #include "util/u_dynarray.h"
@@ -5516,12 +5517,31 @@ PVR_PER_ARCH(BeginCommandBuffer)(VkCommandBuffer commandBuffer,
    return VK_SUCCESS;
 }
 
+DEBUG_GET_ONCE_BOOL_OPTION(jt_xferlog, "PVR_JT_XFERLOG", false)
+
 VkResult
 pvr_arch_cmd_buffer_add_transfer_cmd(struct pvr_cmd_buffer *cmd_buffer,
                                      struct pvr_transfer_cmd *transfer_cmd)
 {
    struct pvr_sub_cmd_transfer *sub_cmd;
    VkResult result;
+
+   if (debug_get_option_jt_xferlog()) {
+      Dl_info dli = { 0 };
+      void *ra = __builtin_return_address(0);
+      dladdr(ra, &dli);
+      mesa_logi("jtx ra=%#lx cb=%p sc=%p fl=%#x n=%u s=%ux%u/%u f%d d=%ux%u/%u f%d ss%u r=%ux%u",
+                (unsigned long)((uintptr_t)ra - (uintptr_t)dli.dli_fbase),
+                (void *)cmd_buffer, (void *)cmd_buffer->state.current_sub_cmd,
+                transfer_cmd->flags, transfer_cmd->source_count,
+                transfer_cmd->source_count ? transfer_cmd->sources[0].surface.width : 0,
+                transfer_cmd->source_count ? transfer_cmd->sources[0].surface.height : 0,
+                transfer_cmd->source_count ? transfer_cmd->sources[0].surface.sample_count : 0,
+                transfer_cmd->source_count ? (int)transfer_cmd->sources[0].surface.vk_format : -1,
+                transfer_cmd->dst.width, transfer_cmd->dst.height, transfer_cmd->dst.sample_count,
+                (int)transfer_cmd->dst.vk_format, transfer_cmd->dst.sample_count,
+                transfer_cmd->scissor.extent.width, transfer_cmd->scissor.extent.height);
+   }
 
    result =
       pvr_arch_cmd_buffer_start_sub_cmd(cmd_buffer, PVR_SUB_CMD_TYPE_TRANSFER);

@@ -47,7 +47,9 @@
 #include "pvr_winsys.h"
 #include "util/bitscan.h"
 #include "util/list.h"
+#include "util/log.h"
 #include "util/macros.h"
+#include "util/u_debug.h"
 #include "util/u_math.h"
 #define XXH_INLINE_ALL
 #include "util/xxhash.h"
@@ -6030,8 +6032,10 @@ static VkResult pvr_submit_transfer(struct pvr_transfer_ctx *ctx,
 
 static VkResult pvr_queue_transfer(struct pvr_transfer_ctx *ctx,
                                    struct pvr_transfer_cmd *transfer_cmd,
-                                   struct vk_sync *wait,
-                                   struct vk_sync *signal_sync)
+                                   struct vk_sync **wait,
+                                   struct vk_sync *signal_sync,
+                                   bool flush,
+                                   uint32_t *submits)
 {
    struct pvr_transfer_prep_data *prep_data = NULL;
    struct pvr_transfer_prep_data *prev_prep_data;
@@ -6060,8 +6064,6 @@ static VkResult pvr_queue_transfer(struct pvr_transfer_ctx *ctx,
     * S/U   : update / server sync update point
     */
 
-   submit->prep_count = 0U;
-
    while (!finished) {
       prev_prep_data = prep_data;
       prep_data = &submit->prep_array[submit->prep_count++];
@@ -6089,18 +6091,19 @@ static VkResult pvr_queue_transfer(struct pvr_transfer_ctx *ctx,
       if (result != VK_SUCCESS)
          return result;
 
-      /* Submit if we have finished the blit or if we are out of prepares. */
-      if (finished || submit->prep_count == ARRAY_SIZE(submit->prep_array)) {
+      if ((finished && flush) ||
+          submit->prep_count == ARRAY_SIZE(submit->prep_array)) {
+         const bool last = finished && flush;
          result = pvr_submit_transfer(ctx,
                                       submit,
-                                      wait,
-                                      finished ? signal_sync : NULL);
+                                      *wait,
+                                      last ? signal_sync : NULL);
+         submit->prep_count = 0U;
+         (*submits)++;
          if (result != VK_SUCCESS)
             return result;
 
-         /* Check if we need to reset prep_count. */
-         if (submit->prep_count == ARRAY_SIZE(submit->prep_array))
-            submit->prep_count = 0U;
+         *wait = NULL;
       }
 
       pass++;
@@ -6109,42 +6112,42 @@ static VkResult pvr_queue_transfer(struct pvr_transfer_ctx *ctx,
    return VK_SUCCESS;
 }
 
+DEBUG_GET_ONCE_BOOL_OPTION(jt_xfer_batch, "PVR_JT_XFER_BATCH", true)
+DEBUG_GET_ONCE_BOOL_OPTION(jt_xferlog_submit, "PVR_JT_XFERLOG", false)
+
 VkResult pvr_arch_transfer_job_submit(struct pvr_transfer_ctx *ctx,
                                       struct pvr_sub_cmd_transfer *sub_cmd,
                                       struct vk_sync *wait_sync,
                                       struct vk_sync *signal_sync)
 {
+   const bool batch = debug_get_option_jt_xfer_batch();
+   struct vk_sync *wait = wait_sync;
+   uint32_t cmds = 0U, submits = 0U;
+   VkResult result = VK_SUCCESS;
+
+   ctx->submit.prep_count = 0U;
+
    list_for_each_entry_safe (struct pvr_transfer_cmd,
                              transfer_cmd,
                              sub_cmd->transfer_cmds,
                              link) {
-      /* The fw guarantees that any kick on the same context will be
-       * synchronized in submission order. This means only the first kick must
-       * wait, and only the last kick need signal.
-       */
-      struct vk_sync *first_cmd_wait_sync = NULL;
-      struct vk_sync *last_cmd_signal_sync = NULL;
-      VkResult result;
+      const bool last = list_last_entry(sub_cmd->transfer_cmds,
+                                        struct pvr_transfer_cmd,
+                                        link) == transfer_cmd;
 
-      if (list_first_entry(sub_cmd->transfer_cmds,
-                           struct pvr_transfer_cmd,
-                           link) == transfer_cmd) {
-         first_cmd_wait_sync = wait_sync;
-      }
-
-      if (list_last_entry(sub_cmd->transfer_cmds,
-                          struct pvr_transfer_cmd,
-                          link) == transfer_cmd) {
-         last_cmd_signal_sync = signal_sync;
-      }
-
+      cmds++;
       result = pvr_queue_transfer(ctx,
                                   transfer_cmd,
-                                  first_cmd_wait_sync,
-                                  last_cmd_signal_sync);
+                                  &wait,
+                                  last ? signal_sync : NULL,
+                                  last || !batch,
+                                  &submits);
       if (result != VK_SUCCESS)
-         return result;
+         break;
    }
 
-   return VK_SUCCESS;
+   if (debug_get_option_jt_xferlog_submit())
+      mesa_logi("jtxs cmds=%u submits=%u batch=%d", cmds, submits, batch);
+
+   return result;
 }
